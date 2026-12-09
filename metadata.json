@@ -1,0 +1,6 @@
+{
+  "name": "رفيق الأستاذ الذكي",
+  "description": "منصة بيداغوجية ذكية لأساتذة الجزائر والعالم العربي لتوليد مذكرات الجيل الثاني، ملخص الكراس اليومي، ووضع طوارئ المفتش.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

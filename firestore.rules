@@ -1,0 +1,330 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidActivationCodeId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 32 && id.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidGradeId(g) {
+      return g in ['prep', 'p1', 'p2', 'p3', 'p4', 'p5', 'm1', 'm2', 'm3', 'm4', 's1', 's2', 's3'];
+    }
+
+    function isValidSpaceScope(s) {
+      return s in ['teacher', 'student'];
+    }
+
+    function isValidUnlockedGrades(arr) {
+      return arr is list
+        && arr.size() <= 13
+        && (arr.size() == 0 || (arr[0] is string && arr.hasOnly(['prep', 'p1', 'p2', 'p3', 'p4', 'p5', 'm1', 'm2', 'm3', 'm4', 's1', 's2', 's3'])));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'trialUsed', 'memosCount', 'subscriptionStatus', 'unlockedGrades', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'schoolName', 'subjectSpecialty', 'role', 'trialUsed', 'memosCount', 'subscriptionStatus', 'unlockedGrades', 'subscriptionExpiresAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 160))
+        && (!('subjectSpecialty' in data) || (data.subjectSpecialty is string && data.subjectSpecialty.size() <= 100))
+        && data.role in ['teacher', 'admin']
+        && data.trialUsed is bool
+        && data.memosCount is int && data.memosCount >= 0 && data.memosCount <= 100000
+        && data.subscriptionStatus in ['free', 'pending', 'active', 'expired', 'rejected']
+        && isValidUnlockedGrades(data.unlockedGrades)
+        && (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt is timestamp || data.subscriptionExpiresAt == null)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminEntry(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivationCode(data) {
+      return data.keys().hasAll(['code', 'gradeId', 'gradeLabel', 'status', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['code', 'gradeId', 'gradeLabel', 'codeScope', 'status', 'createdBy', 'createdAt', 'usedAt', 'usedByName', 'usedBySchool', 'usedByDeviceId'])
+        && isValidActivationCodeId(data.code)
+        && isValidGradeId(data.gradeId)
+        && data.gradeLabel is string && data.gradeLabel.size() >= 2 && data.gradeLabel.size() <= 80
+        && (!('codeScope' in data) || (data.codeScope is string && isValidSpaceScope(data.codeScope)))
+        && data.status in ['available', 'used']
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && (!('usedAt' in data) || data.usedAt is timestamp)
+        && (!('usedByName' in data) || (data.usedByName is string && data.usedByName.size() <= 120))
+        && (!('usedBySchool' in data) || (data.usedBySchool is string && data.usedBySchool.size() <= 160))
+        && (!('usedByDeviceId' in data) || (data.usedByDeviceId is string && data.usedByDeviceId.size() <= 128));
+    }
+
+    function isValidMemo(data) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'gradeId', 'subject', 'level', 'title', 'duration', 'identityCard', 'lessonFlow', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'type', 'gradeId', 'subject', 'level', 'title', 'duration', 'identityCard', 'lessonFlow', 'dailyLogSummary', 'inspectorPack', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.type in ['memo', 'daily_log', 'inspector_pack']
+        && isValidGradeId(data.gradeId)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100
+        && data.level is string && data.level.size() >= 1 && data.level.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 60
+        && data.identityCard is map
+        && data.identityCard.keys().hasOnly(['domain', 'learningUnit', 'targetCompetency', 'crossCurricular', 'values', 'teachingAids', 'date', 'teacherName', 'schoolName'])
+        && data.lessonFlow is list && data.lessonFlow.size() >= 1 && data.lessonFlow.size() <= 12
+        && data.lessonFlow[0] is map
+        && (!('dailyLogSummary' in data) || (data.dailyLogSummary is string && data.dailyLogSummary.size() <= 4000))
+        && (!('inspectorPack' in data) || (data.inspectorPack is map && data.inspectorPack.keys().hasOnly(['quickObjectives', 'boardSummary', 'predictedQuestions', 'differentiationTips'])))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['id', 'userId', 'userEmail', 'userName', 'targetGradeId', 'targetGradeLabel', 'amountDzd', 'paymentMethod', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'userEmail', 'contactEmail', 'userName', 'targetGradeId', 'targetGradeLabel', 'amountDzd', 'paymentMethod', 'ripReference', 'receiptDataUrl', 'status', 'adminNote', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() >= 3 && data.contactEmail.size() <= 200))
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && isValidGradeId(data.targetGradeId)
+        && data.targetGradeLabel is string && data.targetGradeLabel.size() >= 2 && data.targetGradeLabel.size() <= 80
+        && data.amountDzd is int && data.amountDzd == 2000
+        && data.paymentMethod in ['BaridiMob', 'DirectDM']
+        && (!('ripReference' in data) || (data.ripReference is string && data.ripReference.size() <= 100))
+        && (!('receiptDataUrl' in data) || (data.receiptDataUrl is string && data.receiptDataUrl.size() <= 650000))
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['priceDzd', 'instructions', 'updatedAt'])
+        && data.keys().hasOnly(['priceDzd', 'instructions', 'facebookUrl', 'whatsappUrl', 'rip', 'ccp', 'accountHolder', 'updatedAt'])
+        && data.priceDzd is int && data.priceDzd >= 100 && data.priceDzd <= 100000
+        && data.instructions is string && data.instructions.size() <= 1000
+        && (!('facebookUrl' in data) || (data.facebookUrl is string && data.facebookUrl.size() <= 300))
+        && (!('whatsappUrl' in data) || (data.whatsappUrl is string && data.whatsappUrl.size() <= 300))
+        && (!('rip' in data) || (data.rip is string && data.rip.size() <= 40))
+        && (!('ccp' in data) || (data.ccp is string && data.ccp.size() <= 40))
+        && (!('accountHolder' in data) || (data.accountHolder is string && data.accountHolder.size() <= 120))
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /activation_codes/{codeId} ---
+    // Exact-ID lookup only for teachers redeeming a specific code; listing restricted strictly to admin.
+    match /activation_codes/{codeId} {
+      allow get: if isValidActivationCodeId(codeId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidActivationCodeId(codeId)
+        && isValidActivationCode(incoming())
+        && incoming().code == codeId
+        && ('codeScope' in incoming())
+        && isValidSpaceScope(incoming().codeScope)
+        && incoming().status == 'available'
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && !('usedAt' in incoming())
+        && !('usedByDeviceId' in incoming());
+
+      allow update: if isValidActivationCodeId(codeId)
+        && isValidActivationCode(incoming())
+        && incoming().code == existing().code
+        && incoming().gradeId == existing().gradeId
+        && incoming().gradeLabel == existing().gradeLabel
+        && (!('codeScope' in existing()) ? !('codeScope' in incoming()) : (('codeScope' in incoming()) && incoming().codeScope == existing().codeScope))
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Admin override
+          isAdmin() ||
+          // Tier 2: Single-use atomic redemption by device (available -> used only)
+          (
+            existing().status == 'available'
+            && incoming().status == 'used'
+            && incoming().usedAt == request.time
+            && (!('usedByDeviceId' in incoming()) || incoming().usedByDeviceId.size() >= 8)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedAt', 'usedByName', 'usedBySchool', 'usedByDeviceId'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidActivationCodeId(codeId);
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().role == 'teacher'
+        && incoming().trialUsed == false
+        && incoming().memosCount == 0
+        && incoming().subscriptionStatus == 'free'
+        && incoming().unlockedGrades.size() == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'subscriptionStatus', 'unlockedGrades', 'subscriptionExpiresAt', 'trialUsed', 'updatedAt'])) ||
+          (isOwner(userId) && existing().trialUsed == false && incoming().trialUsed == true && incoming().memosCount == existing().memosCount + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['trialUsed', 'memosCount', 'updatedAt'])) ||
+          (isOwner(userId) && existing().unlockedGrades.size() > 0 && incoming().memosCount == existing().memosCount + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['memosCount', 'updatedAt'])) ||
+          (isOwner(userId) && existing().subscriptionStatus in ['free', 'rejected', 'expired', 'active'] && incoming().subscriptionStatus == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['subscriptionStatus', 'updatedAt'])) ||
+          (isOwner(userId) && !('unlockedGrades' in existing()) && incoming().unlockedGrades.size() == 0 && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedGrades', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'schoolName', 'subjectSpecialty', 'photoURL', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Collection: /admins/{userId} ---
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidAdminEntry(incoming()) && incoming().uid == userId && incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(userId) && isValidAdminEntry(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Collection: /memos/{memoId} ---
+    match /memos/{memoId} {
+      allow get: if isSignedIn() && isValidId(memoId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(memoId)
+        && isValidMemo(incoming())
+        && incoming().id == memoId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().gradeId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.unlockedGrades ||
+          (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialUsed == false &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.trialUsed == true
+          )
+        );
+
+      allow update: if isVerified()
+        && isValidId(memoId)
+        && isValidMemo(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().gradeId == existing().gradeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'duration', 'identityCard', 'lessonFlow', 'dailyLogSummary', 'inspectorPack', 'updatedAt']))
+        );
+
+      allow delete: if isVerified() && isValidId(memoId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: /subscriptions/{subscriptionId} ---
+    match /subscriptions/{subscriptionId} {
+      allow get: if isSignedIn() && isValidId(subscriptionId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(subscriptionId)
+        && isValidSubscription(incoming())
+        && incoming().id == subscriptionId
+        && incoming().userId == request.auth.uid
+        && incoming().userEmail == request.auth.token.email
+        && incoming().status == 'pending'
+        && incoming().amountDzd == 2000
+        && incoming().paymentMethod in ['BaridiMob', 'DirectDM']
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('adminNote' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(subscriptionId)
+        && isValidSubscription(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().userEmail == existing().userEmail
+        && (!('targetGradeId' in existing()) || incoming().targetGradeId == existing().targetGradeId)
+        && (!('targetGradeLabel' in existing()) || incoming().targetGradeLabel == existing().targetGradeLabel)
+        && incoming().amountDzd == existing().amountDzd
+        && incoming().paymentMethod == existing().paymentMethod
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status == 'pending' || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'reviewedAt', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(subscriptionId);
+    }
+
+    // --- Collection: /app_settings/{settingId} ---
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidAppSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+  }
+}
