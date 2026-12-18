@@ -34,12 +34,13 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   supabase,
-  normalizeSupabaseLevel,
+  insertActivationCodesSafe,
   normalizeSupabaseRole,
   normalizeSupabaseStatus,
+  resolveSupabaseRowLevel,
   type SupabaseActivationCodeRow,
 } from '../supabase';
-import { SCHOOL_GRADES, type GradeId } from '../constants/grades';
+import { SCHOOL_GRADES, gradeIdToLevelCode, type GradeId } from '../constants/grades';
 import type {
   ActivationCode,
   LicenseAccountType,
@@ -92,11 +93,11 @@ const mapSupabaseActivationRow = (
 ): ProLicenseCode => {
   const code = String(row.code || '').trim().toUpperCase();
   const accountType = normalizeSupabaseRole(row.role, code);
-  const allowedLevel = normalizeSupabaseLevel(row.level);
+  const allowedLevel = resolveSupabaseRowLevel(row);
   const allowedLevelLabel =
     metadataMatch?.allowedLevelLabel ||
     (allowedLevel === 'all'
-      ? 'جميع المستويات'
+      ? 'جميع المستويات (9 مستويات)'
       : SCHOOL_GRADES.find((g) => g.id === allowedLevel)?.label || allowedLevel);
   const status = normalizeSupabaseStatus(row.status);
   return {
@@ -152,8 +153,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [proLoading, setProLoading] = useState(false);
   const [proError, setProError] = useState('');
   const [supabaseRlsWarning, setSupabaseRlsWarning] = useState('');
-  const [selectedAccountType, setSelectedAccountType] = useState<'teacher' | 'student'>('teacher');
-  const [selectedAllowedLevel, setSelectedAllowedLevel] = useState<GradeId>('m1');
+  const [selectedAccountType, setSelectedAccountType] = useState<'teacher' | 'student' | 'all'>('teacher');
+  const [selectedAllowedLevel, setSelectedAllowedLevel] = useState<GradeId | 'all'>('m1');
   const [selectedDuration, setSelectedDuration] = useState<LicenseDuration>('1_year');
   const [quantityInput, setQuantityInput] = useState<number>(1);
   const [buyerNameInput, setBuyerNameInput] = useState('');
@@ -175,7 +176,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [codeScopeFilter, setCodeScopeFilter] = useState<'all' | SpaceScope>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [targetScope, setTargetScope] = useState<SpaceScope>('teacher');
-  const [targetGradeId, setTargetGradeId] = useState<GradeId>('prep');
+  const [targetGradeId, setTargetGradeId] = useState<GradeId>('p1');
   const [generatingCode, setGeneratingCode] = useState(false);
   const [lastGeneratedCode, setLastGeneratedCode] = useState<ActivationCode | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -355,8 +356,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (candidateBatch.length === 0) {
         const durationLabel =
           DURATION_OPTIONS.find((d) => d.id === selectedDuration)?.label || 'سنة دراسية كاملة';
-        const levelObj = SCHOOL_GRADES.find((g) => g.id === selectedAllowedLevel);
-        const prefix = selectedAccountType === 'student' ? 'STUD' : 'PROF';
+        const levelObj =
+          selectedAllowedLevel === 'all'
+            ? null
+            : SCHOOL_GRADES.find((g) => g.id === selectedAllowedLevel);
+        const prefix =
+          selectedAccountType === 'student'
+            ? 'STUD'
+            : selectedAccountType === 'all'
+            ? 'RAFIQ'
+            : 'PROF';
         const existingSet = new Set(proCodes.map((c) => c.code.toUpperCase()));
         const nowIso = new Date().toISOString();
 
@@ -377,7 +386,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             code,
             accountType: selectedAccountType,
             allowed_level: selectedAllowedLevel,
-            allowedLevelLabel: levelObj?.label || selectedAllowedLevel,
+            allowedLevelLabel:
+              selectedAllowedLevel === 'all'
+                ? 'جميع المستويات (9 مستويات)'
+                : levelObj?.label || selectedAllowedLevel,
             duration: selectedDuration,
             durationLabel,
             status: 'unused',
@@ -391,17 +403,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
       }
 
-      // Immediately insert into Supabase activation_codes — NEVER save only to localStorage on failure
-      const supabaseRows = candidateBatch.map((item) => ({
-        code: item.code,
-        role: resolveAccountType(item) === 'student' ? 'student' : 'teacher',
-        level: item.allowed_level || selectedAllowedLevel,
-        status: 'unused',
-      }));
+      // Immediately insert into Supabase activation_codes using allowed_level/level (1AP..5AP, 1AM..4AM, ALL)
+      const supabaseRows = candidateBatch.map((item) => {
+        const rawLvl = item.allowed_level || selectedAllowedLevel;
+        const levelValue =
+          rawLvl === 'all' ? 'ALL' : gradeIdToLevelCode(rawLvl) || String(rawLvl).toUpperCase();
+        const acct = resolveAccountType(item);
+        return {
+          code: item.code,
+          role: acct === 'student' ? 'student' : acct === 'all' ? 'all' : 'teacher',
+          levelValue,
+          status: 'unused',
+        };
+      });
 
-      const { error: sbInsertErr } = await supabase
-        .from('activation_codes')
-        .insert(supabaseRows);
+      const { error: sbInsertErr } = await insertActivationCodesSafe(supabaseRows);
 
       if (sbInsertErr) {
         // Roll back temporary server metadata records so nothing stays half-saved
@@ -887,7 +903,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <label className="block text-xs font-semibold text-[#1A2421] mb-2">
                 نوع الحساب (Account Type)
               </label>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => setSelectedAccountType('teacher')}
@@ -919,32 +935,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="text-[10px] font-mono opacity-80" dir="ltr">STUD-XXXX-XXXX</div>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedAccountType('all')}
+                  className={`min-h-[54px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-2 ${
+                    selectedAccountType === 'all'
+                      ? 'bg-[#B45309] text-white border-[#B45309] shadow-sm'
+                      : 'bg-[#FAF8F5] text-[#1A2421] border-[#D6CFC0] hover:border-[#B45309]'
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <div className="text-right">
+                    <div>شامل (أستاذ + تلميذ)</div>
+                    <div className="text-[10px] font-mono opacity-80" dir="ltr">RAFIQ-XXXX-XXXX</div>
+                  </div>
+                </button>
               </div>
             </div>
 
-            {/* 2. Mandatory Single Educational Level (المستوى الدراسي المخصص) */}
+            {/* 2. Educational Level (المستوى الدراسي المخصص: مستوى واحد أو ALL) */}
             <div>
               <label
                 htmlFor="owner-allowed-level-select"
                 className="block text-xs font-semibold text-[#1A2421] mb-1.5"
               >
-                المستوى الدراسي المخصص (إجباري — يفتح هذا المستوى فقط)
+                المستوى الدراسي المخصص (allowed_level — مستوى واحد أو ALL لجميع المستويات الـ 9)
               </label>
               <select
                 id="owner-allowed-level-select"
                 required
                 value={selectedAllowedLevel}
-                onChange={(e) => setSelectedAllowedLevel(e.target.value as GradeId)}
+                onChange={(e) =>
+                  setSelectedAllowedLevel(
+                    e.target.value === 'all' ? 'all' : (e.target.value as GradeId)
+                  )
+                }
                 className="w-full min-h-[46px] px-3.5 py-2 bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl text-xs sm:text-sm font-semibold text-[#1A2421] focus:outline-none focus:border-[#065F46]"
               >
+                <option value="all">ALL — فتح جميع المستويات الـ 9 (الابتدائي + المتوسط)</option>
                 {SCHOOL_GRADES.map((g) => (
                   <option key={g.id} value={g.id}>
-                    {g.label} ({g.codePrefix}) — {g.cycle}
+                    {g.codePrefix} — {g.label} ({g.cycle})
                   </option>
                 ))}
               </select>
               <p className="text-[11px] text-[#52605B] mt-1">
-                سيفتح الكود هذا المستوى الدراسي فقط عند الأستاذ أو التلميذ، وتبقى باقي المستويات مقفلة.
+                إذا اخترت مستوى واحداً (مثل 1AM أو 4AP) يفتح هذا المستوى فقط، وإذا اخترت ALL تُفتح جميع المستويات التسعة.
               </p>
             </div>
 
@@ -1789,7 +1826,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span className="text-xs text-[#52605B] font-mono">{teacher.email}</span>
                   </div>
                   <span className="text-xs font-semibold text-[#065F46]">
-                    {unlocked.length} / 13
+                    {unlocked.length} / 9
                   </span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2">

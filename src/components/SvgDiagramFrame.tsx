@@ -11,14 +11,14 @@ export const SvgDiagramFrame: React.FC<SvgDiagramFrameProps> = ({ svg, caption }
   if (!safeSvg) return null;
 
   return (
-    <figure className="my-2.5 p-3 rounded-xl bg-white border border-[#1A2421]/35 print:border-[#000000] print:rounded-none flex flex-col items-center justify-center gap-2 print-avoid-break">
+    <figure className="my-2.5 p-3 rounded-xl bg-white border border-[#CBD5E1] print:border-[#94A3B8] flex flex-col items-center justify-center gap-2 print-avoid-break">
       <div
         dir="ltr"
         className="w-full max-w-[440px] mx-auto [&>svg]:w-full [&>svg]:h-auto [&>svg]:max-h-[260px] [&>svg]:block"
         dangerouslySetInnerHTML={{ __html: safeSvg }}
       />
       {caption?.trim() && (
-        <figcaption dir="auto" className="text-[11px] sm:text-xs font-semibold text-[#111827] print:text-[#000000] text-center">
+        <figcaption dir="auto" className="text-[11px] sm:text-xs font-semibold text-[#1E293B] text-center">
           {caption.trim()}
         </figcaption>
       )}

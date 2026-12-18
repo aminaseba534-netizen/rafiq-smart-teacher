@@ -15,17 +15,28 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 export interface SupabaseActivationCodeRow {
   id?: string | number;
   code: string;
-  role: string;
-  level: string;
+  role?: string | null;
+  level?: string | null;
+  allowed_level?: string | null;
   status: string;
   device_id?: string | null;
+  created_at?: string | null;
+}
+
+export interface OfficialTextRow {
+  id: string;
+  level: string;
+  subject: string;
+  term: string;
+  lesson_order: number;
+  title: string;
+  content: string;
   created_at?: string | null;
 }
 
 const VALID_GRADE_SET = new Set<string>(SCHOOL_GRADES.map((g) => g.id));
 
 const GRADE_ALIASES: Record<string, GradeId> = {
-  prep: 'prep',
   p1: 'p1',
   p2: 'p2',
   p3: 'p3',
@@ -35,9 +46,6 @@ const GRADE_ALIASES: Record<string, GradeId> = {
   m2: 'm2',
   m3: 'm3',
   m4: 'm4',
-  s1: 's1',
-  s2: 's2',
-  s3: 's3',
   '1ap': 'p1',
   '2ap': 'p2',
   '3ap': 'p3',
@@ -47,9 +55,6 @@ const GRADE_ALIASES: Record<string, GradeId> = {
   '2am': 'm2',
   '3am': 'm3',
   '4am': 'm4',
-  '1as': 's1',
-  '2as': 's2',
-  '3as': 's3',
 };
 
 export function normalizeSupabaseRole(
@@ -59,10 +64,10 @@ export function normalizeSupabaseRole(
   const val = typeof rawRole === 'string' ? rawRole.trim().toLowerCase() : '';
   if (val === 'student' || val === 'تلميذ' || val === 'تلميذ(ة)') return 'student';
   if (val === 'teacher' || val === 'أستاذ' || val === 'أستاذ(ة)') return 'teacher';
-  if (val === 'all' || val === 'الجميع') return 'all';
+  if (val === 'all' || val === 'الجميع' || val === 'شامل') return 'all';
   if (code?.toUpperCase().startsWith('STUD-')) return 'student';
   if (code?.toUpperCase().startsWith('PROF-')) return 'teacher';
-  return 'teacher';
+  return 'all';
 }
 
 export function normalizeSupabaseLevel(rawLevel: unknown): GradeId | 'all' {
@@ -81,9 +86,75 @@ export function normalizeSupabaseLevel(rawLevel: unknown): GradeId | 'all' {
   return matchedByLabel ? matchedByLabel.id : 'all';
 }
 
+export function resolveSupabaseRowLevel(
+  row: Pick<SupabaseActivationCodeRow, 'allowed_level' | 'level'>
+): GradeId | 'all' {
+  const candidate =
+    typeof row.allowed_level === 'string' && row.allowed_level.trim()
+      ? row.allowed_level
+      : row.level;
+  return normalizeSupabaseLevel(candidate);
+}
+
 export function normalizeSupabaseStatus(rawStatus: unknown): ProLicenseStatus {
   const val = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
   if (val === 'revoked' || val === 'blocked' || val === 'موقوف') return 'revoked';
   if (val === 'active' || val === 'used' || val === 'مفعل' || val === 'مفعّل') return 'active';
   return 'unused';
+}
+
+export async function insertActivationCodesSafe(
+  entries: Array<{
+    code: string;
+    role: string;
+    levelValue: string;
+    status?: string;
+  }>
+) {
+  const fullPayload = entries.map((item) => ({
+    code: item.code,
+    role: item.role,
+    level: item.levelValue,
+    allowed_level: item.levelValue,
+    status: item.status || 'unused',
+  }));
+
+  const firstAttempt = await supabase.from('activation_codes').insert(fullPayload);
+  if (!firstAttempt.error) {
+    return firstAttempt;
+  }
+
+  const errMsg = (firstAttempt.error.message || '').toLowerCase();
+  const isColumnError =
+    firstAttempt.error.code === '42703' ||
+    firstAttempt.error.code === 'PGRST204' ||
+    errMsg.includes('column') ||
+    errMsg.includes('schema cache');
+
+  if (!isColumnError) {
+    return firstAttempt;
+  }
+
+  // Fallback 1: table has `allowed_level` without `level`
+  if (errMsg.includes("'level'") || errMsg.includes('column "level"') || errMsg.includes('level')) {
+    if (!errMsg.includes('allowed_level')) {
+      const onlyAllowed = entries.map((item) => ({
+        code: item.code,
+        role: item.role,
+        allowed_level: item.levelValue,
+        status: item.status || 'unused',
+      }));
+      const res = await supabase.from('activation_codes').insert(onlyAllowed);
+      if (!res.error) return res;
+    }
+  }
+
+  // Fallback 2: table has `level` without `allowed_level`
+  const onlyLevel = entries.map((item) => ({
+    code: item.code,
+    role: item.role,
+    level: item.levelValue,
+    status: item.status || 'unused',
+  }));
+  return supabase.from('activation_codes').insert(onlyLevel);
 }

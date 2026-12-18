@@ -38,6 +38,7 @@ import {
   ExternalLink,
   MessageCircle,
   Crown,
+  HeartHandshake,
 } from 'lucide-react';
 import {
   auth,
@@ -66,24 +67,39 @@ import { ArchiveView } from './components/ArchiveView';
 import { GradesHub } from './components/GradesHub';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StudentSpaceView } from './components/StudentSpaceView';
+import { SchoolPatternBackground } from './components/SchoolPatternBackground';
+import { ListeningComprehensionPanel } from './components/ListeningComprehensionPanel';
+import {
+  TeacherRemedialAndPosterView,
+  type RemedialPosterPrefill,
+} from './components/TeacherRemedialAndPosterView';
 import {
   SCHOOL_GRADES,
   getGradeById,
   getSubjectsForGrade,
+  levelCodeToGradeId,
   type GradeDefinition,
   type GradeId,
 } from './constants/grades';
 import type {
   ActiveProLicense,
   AssessmentType,
+  ClassroomWallPoster,
+  ExamPrefillRequest,
   GeneratedExam,
   GeneratedLessonGuide,
   InspectorEmergencyPack,
+  InteractiveLessonVisualData,
   LessonGuideMode,
+  LessonWorkedExample,
   LocalTeacherState,
+  OfficialLessonText,
   PaymentSettings,
   PedagogicalMemo,
+  QuestQuestion,
+  RemedialPedagogyPlan,
   SpaceScope,
+  StudentFlashcardItem,
   StudentPracticeResult,
   StudentStudyPlanResult,
   StudentSummaryResult,
@@ -108,6 +124,7 @@ type ActiveSection =
   | 'lesson_guide'
   | 'daily_log'
   | 'exam'
+  | 'remedial_poster'
   | 'inspector'
   | 'archive'
   | 'admin';
@@ -553,6 +570,12 @@ function MainApp() {
     useState<StudentStudyPlanResult | null>(() =>
       loadLocalList<StudentStudyPlanResult>(STUDENT_STUDY_PLANS_STORAGE_KEY)[0] ?? null
     );
+  const [examPrefill, setExamPrefill] = useState<ExamPrefillRequest | null>(null);
+  const [remedialPosterMode, setRemedialPosterMode] = useState<'remedial' | 'poster'>('remedial');
+  const [remedialPosterPrefill, setRemedialPosterPrefill] =
+    useState<RemedialPosterPrefill | null>(null);
+  const [latestRemedialPlan, setLatestRemedialPlan] = useState<RemedialPedagogyPlan | null>(null);
+  const [latestWallPoster, setLatestWallPoster] = useState<ClassroomWallPoster | null>(null);
 
   // Payment & Admin data
   const [paymentSettings, setPaymentSettings] = useState<PaymentSettings>(
@@ -666,21 +689,20 @@ function MainApp() {
     activeSpace === 'student' ? activeStudentLicense : activeTeacherLicense;
   const hasActiveSpaceProLicense = Boolean(activeSpaceProLicense);
 
-  const trialAvailable = !isAdmin && !hasTeacherProLicense && !teacherState.trialUsed;
-  const studentTrialAvailable = !isAdmin && !hasStudentProLicense && !teacherState.studentTrialUsed;
+  // Strict level locking: all 9 levels are locked by default until activated via an activation code
+  const trialAvailable = false;
+  const studentTrialAvailable = false;
 
   const isGradeUnlocked = (gradeId: GradeId): boolean =>
     isAdmin || Boolean(getTeacherLicenseForGrade(gradeId) || teacherState.unlockedCodes[gradeId]);
 
-  const canUseGrade = (gradeId: GradeId): boolean =>
-    isGradeUnlocked(gradeId) || trialAvailable;
+  const canUseGrade = (gradeId: GradeId): boolean => isGradeUnlocked(gradeId);
 
   const isStudentGradeUnlocked = (gradeId: GradeId): boolean =>
     isAdmin ||
     Boolean(getStudentLicenseForGrade(gradeId) || teacherState.studentUnlockedCodes?.[gradeId]);
 
-  const canUseStudentGrade = (gradeId: GradeId): boolean =>
-    isStudentGradeUnlocked(gradeId) || studentTrialAvailable;
+  const canUseStudentGrade = (gradeId: GradeId): boolean => isStudentGradeUnlocked(gradeId);
 
   const clearTrialModalTimer = () => {
     if (trialModalTimerRef.current !== null) {
@@ -2006,7 +2028,9 @@ function MainApp() {
     subject: string;
     level: string;
     assessmentType: AssessmentType;
+    term?: string;
     lessonsCovered: string;
+    officialLessonsContext?: string;
     duration: string;
     academicYear: string;
   }): Promise<GeneratedExam | null> => {
@@ -2024,7 +2048,9 @@ function MainApp() {
       subject: payload.subject,
       level: payload.level,
       assessmentType: payload.assessmentType,
+      term: payload.term || '',
       lessonsCovered: payload.lessonsCovered,
+      officialLessonsContext: payload.officialLessonsContext || '',
       duration: payload.duration,
       academicYear: payload.academicYear,
     });
@@ -2042,6 +2068,7 @@ function MainApp() {
       level: payload.level,
       subject: payload.subject,
       assessmentType: payload.assessmentType,
+      term: payload.term,
       academicYear: payload.academicYear,
       duration: payload.duration,
       totalPoints: result.data.totalPoints,
@@ -2486,6 +2513,412 @@ function MainApp() {
     return item;
   };
 
+  const handleGenerateStudentQuestChallenge = async (
+    lesson: OfficialLessonText
+  ): Promise<QuestQuestion[] | null> => {
+    const gradeId = levelCodeToGradeId(lesson.level) || selectedGrade.id;
+    const gradeStudentLicense = getStudentLicenseForGrade(gradeId);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (isAdmin && ownerSessionToken) {
+        headers.Authorization = `Bearer ${ownerSessionToken}`;
+      } else if (isAdmin && adminUser) {
+        const idToken = await adminUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch('/api/student/quest-challenge', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          gradeId,
+          level: lesson.level,
+          subject: lesson.subject,
+          title: lesson.title,
+          content: lesson.content,
+          deviceId: teacherState.deviceId,
+          trialUsed: Boolean(teacherState.studentTrialUsed),
+          proLicenseCode: gradeStudentLicense ? gradeStudentLicense.code : '',
+          proLicenseProof: gradeStudentLicense?.proof || '',
+          activationCode: teacherState.studentUnlockedCodes?.[gradeId] || '',
+        }),
+      });
+
+      if (!res.ok) return null;
+      const json = (await res.json()) as { data?: { questions?: QuestQuestion[] } };
+      return Array.isArray(json.data?.questions) ? json.data.questions : null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const handleGenerateStudentQuestFlashcards = async (
+    lesson: OfficialLessonText
+  ): Promise<StudentFlashcardItem[] | null> => {
+    const gradeId = levelCodeToGradeId(lesson.level) || selectedGrade.id;
+    const gradeStudentLicense = getStudentLicenseForGrade(gradeId);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (isAdmin && ownerSessionToken) {
+        headers.Authorization = `Bearer ${ownerSessionToken}`;
+      } else if (isAdmin && adminUser) {
+        const idToken = await adminUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch('/api/student/flashcards', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          gradeId,
+          level: lesson.level,
+          subject: lesson.subject,
+          title: lesson.title,
+          content: lesson.content,
+          deviceId: teacherState.deviceId,
+          trialUsed: Boolean(teacherState.studentTrialUsed),
+          proLicenseCode: gradeStudentLicense ? gradeStudentLicense.code : '',
+          proLicenseProof: gradeStudentLicense?.proof || '',
+          activationCode: teacherState.studentUnlockedCodes?.[gradeId] || '',
+        }),
+      });
+
+      if (!res.ok) return null;
+      const json = (await res.json()) as { data?: { cards?: StudentFlashcardItem[] } };
+      return Array.isArray(json.data?.cards) ? json.data.cards : null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const handleGenerateStudentLessonInteractive = async (
+    lesson: OfficialLessonText
+  ): Promise<InteractiveLessonVisualData | null> => {
+    const gradeId = levelCodeToGradeId(lesson.level) || selectedGrade.id;
+    const gradeStudentLicense = getStudentLicenseForGrade(gradeId);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (isAdmin && ownerSessionToken) {
+        headers.Authorization = `Bearer ${ownerSessionToken}`;
+      } else if (isAdmin && adminUser) {
+        const idToken = await adminUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch('/api/student/lesson-interactive', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          gradeId,
+          lessonId: lesson.id,
+          level: lesson.level,
+          subject: lesson.subject,
+          title: lesson.title,
+          content: lesson.content,
+          deviceId: teacherState.deviceId,
+          trialUsed: Boolean(teacherState.studentTrialUsed),
+          proLicenseCode: gradeStudentLicense ? gradeStudentLicense.code : '',
+          proLicenseProof: gradeStudentLicense?.proof || '',
+          activationCode: teacherState.studentUnlockedCodes?.[gradeId] || '',
+        }),
+      });
+
+      if (!res.ok) return null;
+      const json = (await res.json()) as { data?: InteractiveLessonVisualData };
+      return json.data?.svgDiagram ? json.data : null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const handleGenerateStudentWorkedExample = async (
+    lesson: OfficialLessonText,
+    exampleIndex: number
+  ): Promise<LessonWorkedExample | null> => {
+    const gradeId = levelCodeToGradeId(lesson.level) || selectedGrade.id;
+    const gradeStudentLicense = getStudentLicenseForGrade(gradeId);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (isAdmin && ownerSessionToken) {
+        headers.Authorization = `Bearer ${ownerSessionToken}`;
+      } else if (isAdmin && adminUser) {
+        const idToken = await adminUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch('/api/student/worked-example', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          gradeId,
+          lessonId: lesson.id,
+          level: lesson.level,
+          subject: lesson.subject,
+          title: lesson.title,
+          content: lesson.content,
+          exampleIndex,
+          deviceId: teacherState.deviceId,
+          trialUsed: Boolean(teacherState.studentTrialUsed),
+          proLicenseCode: gradeStudentLicense ? gradeStudentLicense.code : '',
+          proLicenseProof: gradeStudentLicense?.proof || '',
+          activationCode: teacherState.studentUnlockedCodes?.[gradeId] || '',
+        }),
+      });
+
+      if (!res.ok) return null;
+      const json = (await res.json()) as { data?: LessonWorkedExample };
+      return json.data?.question && json.data?.finalAnswer ? json.data : null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
+  const handleGenerateRemedialPlan = async (payload: {
+    gradeId: GradeId;
+    subject: string;
+    level: string;
+    title: string;
+    content?: string;
+  }): Promise<RemedialPedagogyPlan | null> => {
+    setLatestRemedialPlan(null);
+    const result = await callPedagogyApi<
+      Omit<
+        RemedialPedagogyPlan,
+        'id' | 'gradeId' | 'level' | 'subject' | 'title' | 'teacherName' | 'schoolName' | 'createdAt'
+      >
+    >('/api/pedagogy/remedial-plan', payload.gradeId, {
+      subject: payload.subject,
+      level: payload.level,
+      title: payload.title,
+      content: payload.content || '',
+    });
+
+    if (!result) return null;
+
+    const effectiveTeacher =
+      teacherName.trim() || teacherState.displayName || 'الأستاذ(ة)';
+    const effectiveSchool =
+      schoolName.trim() || teacherState.schoolName || 'المؤسسة التربوية';
+
+    const fullPlan: RemedialPedagogyPlan = {
+      id: `rem_${teacherState.deviceId}_${Date.now()}`,
+      gradeId: payload.gradeId,
+      level: payload.level,
+      subject: payload.subject,
+      title: payload.title,
+      teacherName: effectiveTeacher,
+      schoolName: effectiveSchool,
+      ...result.data,
+      createdAt: new Date().toISOString(),
+    };
+    setLatestRemedialPlan(fullPlan);
+    if (result.usedTrialNow) {
+      handleTrialConsumed(payload.gradeId);
+    }
+    return fullPlan;
+  };
+
+  const handleGenerateWallPoster = async (payload: {
+    gradeId: GradeId;
+    subject: string;
+    level: string;
+    title: string;
+    content?: string;
+  }): Promise<ClassroomWallPoster | null> => {
+    setLatestWallPoster(null);
+    const result = await callPedagogyApi<
+      Omit<ClassroomWallPoster, 'id' | 'gradeId' | 'level' | 'subject' | 'title' | 'createdAt'>
+    >('/api/pedagogy/wall-poster', payload.gradeId, {
+      subject: payload.subject,
+      level: payload.level,
+      title: payload.title,
+      content: payload.content || '',
+    });
+
+    if (!result) return null;
+
+    const fullPoster: ClassroomWallPoster = {
+      id: `poster_${teacherState.deviceId}_${Date.now()}`,
+      gradeId: payload.gradeId,
+      level: payload.level,
+      subject: payload.subject,
+      title: payload.title,
+      ...result.data,
+      createdAt: new Date().toISOString(),
+    };
+    setLatestWallPoster(fullPoster);
+    if (result.usedTrialNow) {
+      handleTrialConsumed(payload.gradeId);
+    }
+    return fullPoster;
+  };
+
+  const resolveGradeForOfficialLesson = (lesson: OfficialLessonText): GradeDefinition => {
+    const mappedId = levelCodeToGradeId(lesson.level);
+    return (mappedId && getGradeById(mappedId)) || selectedGrade;
+  };
+
+  const handleListeningGenerateOfficialMemo = async (lesson: OfficialLessonText) => {
+    const targetGrade = resolveGradeForOfficialLesson(lesson);
+    selectActiveGrade(targetGrade);
+    setSubject('اللغة العربية');
+    setDomain('فهم المنطوق');
+    setLearningUnit(lesson.term);
+    setTitle(lesson.title);
+    setSourceText(lesson.content);
+    setActiveSection('memo');
+
+    if (!canUseGrade(targetGrade.id)) {
+      openActivationModalForGrade(targetGrade.id, 'teacher');
+      return;
+    }
+    if (isGenerating) return;
+
+    setCurrentMemo(null);
+    const effectiveTeacher =
+      teacherName.trim() || teacherState.displayName || 'الأستاذ(ة)';
+    const effectiveSchool =
+      schoolName.trim() || teacherState.schoolName || 'المؤسسة التربوية';
+
+    const result = await callPedagogyApi<{
+      identityCard: PedagogicalMemo['identityCard'];
+      literalSourceText?: string;
+      isSuggestedText?: boolean;
+      isExactTextMissing?: boolean;
+      sourceUrls?: PedagogicalMemo['sourceUrls'];
+      lessonFlow: PedagogicalMemo['lessonFlow'];
+      blackboardPlan?: PedagogicalMemo['blackboardPlan'];
+      dailyLogSummary: string;
+    }>('/api/pedagogy/memo', targetGrade.id, {
+      subject: 'اللغة العربية',
+      level: targetGrade.label,
+      domain: 'فهم المنطوق',
+      learningUnit: lesson.term,
+      sessionNumber,
+      weekNumber,
+      title: lesson.title,
+      sourceText: lesson.content,
+      duration,
+      country,
+      teacherName: effectiveTeacher,
+      schoolName: effectiveSchool,
+      notes,
+    });
+
+    if (!result) return;
+    const newMemo: PedagogicalMemo = {
+      id: `memo_${teacherState.deviceId}_${Date.now()}`,
+      userId: teacherState.deviceId,
+      type: 'memo',
+      gradeId: targetGrade.id,
+      subject: 'اللغة العربية',
+      level: targetGrade.label,
+      title: lesson.title,
+      duration: duration.trim() || '45 دقيقة',
+      identityCard: {
+        ...result.data.identityCard,
+        date: new Date().toISOString().slice(0, 10),
+        teacherName: effectiveTeacher,
+        schoolName: effectiveSchool,
+      },
+      literalSourceText: result.data.literalSourceText,
+      isSuggestedText: result.data.isSuggestedText,
+      isExactTextMissing: result.data.isExactTextMissing,
+      sourceUrls: result.data.sourceUrls,
+      lessonFlow: result.data.lessonFlow.slice(0, 14),
+      blackboardPlan: result.data.blackboardPlan,
+      dailyLogSummary: result.data.dailyLogSummary.slice(0, 4000),
+    };
+    setCurrentMemo(newMemo);
+    saveMemoLocally(newMemo);
+    if (result.usedTrialNow) {
+      handleTrialConsumed(targetGrade.id);
+    }
+  };
+
+  const handleListeningGenerateAssessment = (lesson: OfficialLessonText) => {
+    const targetGrade = resolveGradeForOfficialLesson(lesson);
+    selectActiveGrade(targetGrade);
+    setExamPrefill({
+      gradeId: targetGrade.id,
+      subject: 'اللغة العربية',
+      assessmentType: 'تقويم مرحلي',
+      term: lesson.term,
+      lessonsCovered: lesson.title,
+      officialLessonsContext: `[${lesson.term}] ${lesson.title}:\n${lesson.content}`,
+      requestId: Date.now(),
+    });
+    setActiveSection('exam');
+  };
+
+  const handleListeningGenerateRemedial = async (lesson: OfficialLessonText) => {
+    const targetGrade = resolveGradeForOfficialLesson(lesson);
+    selectActiveGrade(targetGrade);
+    setRemedialPosterMode('remedial');
+    setActiveSection('remedial_poster');
+    if (!canUseGrade(targetGrade.id)) {
+      openActivationModalForGrade(targetGrade.id, 'teacher');
+      return;
+    }
+    await handleGenerateRemedialPlan({
+      gradeId: targetGrade.id,
+      subject: 'اللغة العربية',
+      level: targetGrade.label,
+      title: lesson.title,
+      content: lesson.content,
+    });
+  };
+
+  const handleListeningGenerateWallPoster = async (lesson: OfficialLessonText) => {
+    const targetGrade = resolveGradeForOfficialLesson(lesson);
+    selectActiveGrade(targetGrade);
+    setRemedialPosterMode('poster');
+    setActiveSection('remedial_poster');
+    if (!canUseGrade(targetGrade.id)) {
+      openActivationModalForGrade(targetGrade.id, 'teacher');
+      return;
+    }
+    await handleGenerateWallPoster({
+      gradeId: targetGrade.id,
+      subject: 'اللغة العربية',
+      level: targetGrade.label,
+      title: lesson.title,
+      content: lesson.content,
+    });
+  };
+
   const currentSubjects = getSubjectsForGrade(selectedGrade.id);
   const isPrepSelected = selectedGrade.id === 'prep';
   const isInGradeTools =
@@ -2493,6 +2926,7 @@ function MainApp() {
     activeSection === 'lesson_guide' ||
     activeSection === 'daily_log' ||
     activeSection === 'exam' ||
+    activeSection === 'remedial_poster' ||
     activeSection === 'inspector';
 
   const navItems: Array<{
@@ -2524,6 +2958,12 @@ function MainApp() {
       label: 'الاختبارات والفروض',
       shortLabel: 'الاختبارات',
       icon: <FileSpreadsheet className="w-5 h-5" />,
+    },
+    {
+      id: 'remedial_poster',
+      label: 'المعالجة والمعلقات',
+      shortLabel: 'المعالجة',
+      icon: <HeartHandshake className="w-5 h-5" />,
     },
     {
       id: 'daily_log',
@@ -2574,7 +3014,8 @@ function MainApp() {
   };
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#FAF8F5] text-[#1A2421] flex flex-col pb-20 md:pb-8 print:pb-0">
+    <div dir="rtl" className="min-h-screen relative bg-[#FAF8F5] text-[#1A2421] flex flex-col pb-20 md:pb-8 print:pb-0">
+      <SchoolPatternBackground />
       {/* Top Bar Contract: Wordmark + Dual-Space Switcher + Teacher Nav + Primary Action */}
       <header className="no-print sticky top-0 z-30 h-14 md:h-16 bg-white/95 backdrop-blur-md border-b border-[#E5DFD3]">
         <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
@@ -2668,7 +3109,7 @@ function MainApp() {
               <button
                 type="button"
                 onClick={() => openActivationModalForGrade(selectedGrade.id, activeSpace)}
-                className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 text-white text-xs font-semibold rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                className={`min-h-[38px] px-2.5 sm:px-3.5 py-1.5 text-white text-xs font-bold rounded-xl transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   hasActiveSpaceProLicense
                     ? 'bg-[#065F46] hover:bg-[#047857]'
                     : activeSpace === 'student'
@@ -2676,11 +3117,8 @@ function MainApp() {
                     : 'bg-[#065F46] hover:bg-[#047857]'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {hasActiveSpaceProLicense ? 'اشتراك Pro مفعّل ✓' : 'تفعيل الاشتراك'}
-                </span>
-                <span className="sm:hidden">{hasActiveSpaceProLicense ? 'Pro ✓' : 'تفعيل'}</span>
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>+ تفعيل سنة أخرى</span>
               </button>
             )}
           </div>
@@ -2688,7 +3126,7 @@ function MainApp() {
       </header>
 
       {/* Main Workspace */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
+      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
         {errorBanner && (
           <div
             role="alert"
@@ -2751,22 +3189,18 @@ function MainApp() {
                 <span aria-hidden="true">·</span>
                 {isAdmin ? (
                   <span className="font-semibold text-[#1D4ED8]">
-                    وضع الإدارة — جميع المستويات الـ 13 مفتوحة (🔓)
+                    وضع الإدارة — جميع المستويات الـ 9 مفتوحة (🔓)
                   </span>
                 ) : unlockedStudentGrades.length > 0 ? (
                   <span className="font-semibold text-[#1D4ED8]">
-                    المستويات المفعلة للتلميذ ({unlockedStudentGrades.length}/13):{' '}
+                    المستويات المفعلة للتلميذ ({unlockedStudentGrades.length}/9):{' '}
                     {unlockedStudentGrades
                       .map((id) => getGradeById(id)?.shortLabel || id)
                       .join('، ')}
                   </span>
-                ) : !teacherState.studentTrialUsed ? (
-                  <span className="font-semibold text-[#065F46]">
-                    لديك تجربة مجانية واحدة في فضاء التلميذ لأي مستوى
-                  </span>
                 ) : (
                   <span className="font-semibold text-[#B45309]">
-                    انتهت التجربة المجانية للتلميذ — أدخل كود فضاء التلميذ لفتح السنة طوال العام
+                    جميع المستويات الـ 9 مقفلة افتراضياً 🔒 — أدخل كود التفعيل لفتح السنة المطلوبة
                   </span>
                 )}
               </div>
@@ -2781,37 +3215,33 @@ function MainApp() {
                 <span aria-hidden="true">·</span>
                 {isAdmin ? (
                   <span className="font-semibold text-[#065F46]">
-                    وضع الإدارة — جميع المستويات الـ 13 مفتوحة (🔓)
+                    وضع الإدارة — جميع المستويات الـ 9 مفتوحة (🔓)
                   </span>
                 ) : unlockedGrades.length > 0 ? (
                   <span className="font-semibold text-[#065F46]">
-                    المستويات المفعلة ({unlockedGrades.length}/13):{' '}
+                    المستويات المفعلة ({unlockedGrades.length}/9):{' '}
                     {unlockedGrades
                       .map((id) => getGradeById(id)?.shortLabel || id)
                       .join('، ')}
                   </span>
-                ) : !teacherState.trialUsed ? (
-                  <span className="font-semibold text-[#065F46]">
-                    لديك تجربة مجانية واحدة في أي مستوى تختاره
-                  </span>
                 ) : (
                   <span className="font-semibold text-[#B45309]">
-                    انتهت التجربة المجانية — اختر المستوى وأدخل كود التفعيل لفتحه طوال العام
+                    جميع المستويات الـ 9 مقفلة افتراضياً 🔒 — اختر المستوى وأدخل كود التفعيل
                   </span>
                 )}
               </div>
             )}
 
-            {!isAdmin && !hasActiveSpaceProLicense && (
+            {!isAdmin && (
               <button
                 type="button"
                 onClick={() => openActivationModalForGrade(selectedGrade.id, activeSpace)}
-                className={`min-h-[36px] px-3 py-1 bg-[#FAF8F5] hover:bg-[#F3EFE6] border border-[#D6CFC0] text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 ${
+                className={`min-h-[36px] px-3 py-1 bg-[#FAF8F5] hover:bg-[#F3EFE6] border border-[#D6CFC0] text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer ${
                   activeSpace === 'student' ? 'text-[#1D4ED8]' : 'text-[#065F46]'
                 }`}
               >
                 <KeyRound className="w-3.5 h-3.5" />
-                <span>تفعيل الاشتراك</span>
+                <span>+ تفعيل سنة أخرى</span>
               </button>
             )}
           </div>
@@ -2934,6 +3364,11 @@ function MainApp() {
             studentCompletedQuizzes={teacherState.studentCompletedQuizzes ?? []}
             onMarkQuizCompleted={handleMarkQuizCompleted}
             studentUnlockedBadges={teacherState.studentUnlockedBadges ?? []}
+            unlockedGradeIds={unlockedStudentGrades}
+            onGenerateQuestChallenge={handleGenerateStudentQuestChallenge}
+            onGenerateQuestFlashcards={handleGenerateStudentQuestFlashcards}
+            onGenerateLessonInteractive={handleGenerateStudentLessonInteractive}
+            onGenerateWorkedExample={handleGenerateStudentWorkedExample}
           />
         )}
 
@@ -2991,6 +3426,19 @@ function MainApp() {
               >
                 <BookOpen className="w-4 h-4" />
                 <span>الكراس اليومي</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveSection('remedial_poster')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  activeSection === 'remedial_poster'
+                    ? 'bg-[#065F46] text-white'
+                    : 'bg-[#FAF8F5] text-[#52605B] hover:text-[#1A2421]'
+                }`}
+              >
+                <HeartHandshake className="w-4 h-4" />
+                <span>المعالجة والمعلقات A4</span>
               </button>
 
               <button
@@ -3098,7 +3546,19 @@ function MainApp() {
 
         {/* Section 1: Pedagogical Memo Generator */}
         {activeSpace === 'teacher' && activeSection === 'memo' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="space-y-6">
+            {subject === 'اللغة العربية' && (
+              <ListeningComprehensionPanel
+                selectedGrade={selectedGrade}
+                isGenerating={isGenerating}
+                onGenerateOfficialMemo={handleListeningGenerateOfficialMemo}
+                onGenerateAssessment={handleListeningGenerateAssessment}
+                onGenerateRemedialPlan={handleListeningGenerateRemedial}
+                onGenerateWallPoster={handleListeningGenerateWallPoster}
+              />
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <form
               onSubmit={handleGenerateMemo}
               className="no-print lg:col-span-5 bg-white border border-[#E5DFD3] rounded-2xl p-5 sm:p-6 space-y-4"
@@ -3562,6 +4022,7 @@ function MainApp() {
               )}
             </div>
           </div>
+          </div>
         )}
 
         {/* Section 2: Lesson Explanation & Chalkboard Summary */}
@@ -3620,12 +4081,61 @@ function MainApp() {
             isSubmitting={isGenerating}
             latestExam={latestExam}
             savedExams={exams}
+            prefillRequest={examPrefill}
             onSelectSavedExam={(ex) => {
               const matched = getGradeById(ex.gradeId);
               if (matched) selectActiveGrade(matched);
               setLatestExam(ex);
             }}
             onDeleteSavedExam={handleDeleteExam}
+            onOpenRemedialPlan={(ctx) => {
+              const matched = getGradeById(ctx.gradeId);
+              if (matched) selectActiveGrade(matched);
+              setRemedialPosterPrefill({
+                requestId: `rem_${Date.now()}`,
+                gradeId: ctx.gradeId,
+                subject: ctx.subject,
+                title: ctx.title,
+                content: ctx.content,
+              });
+              setRemedialPosterMode('remedial');
+              setActiveSection('remedial_poster');
+            }}
+            onOpenWallPoster={(ctx) => {
+              const matched = getGradeById(ctx.gradeId);
+              if (matched) selectActiveGrade(matched);
+              setRemedialPosterPrefill({
+                requestId: `poster_${Date.now()}`,
+                gradeId: ctx.gradeId,
+                subject: ctx.subject,
+                title: ctx.title,
+                content: ctx.content,
+              });
+              setRemedialPosterMode('poster');
+              setActiveSection('remedial_poster');
+            }}
+          />
+        )}
+
+        {/* Section 3b: Remedial Pedagogy Plan & Classroom Wall Poster A4 Studio */}
+        {activeSpace === 'teacher' && activeSection === 'remedial_poster' && (
+          <TeacherRemedialAndPosterView
+            selectedGrade={selectedGrade}
+            teacherName={teacherName || teacherState.displayName}
+            schoolName={schoolName || teacherState.schoolName}
+            isGradeUnlocked={isGradeUnlocked(selectedGrade.id)}
+            trialAvailable={trialAvailable}
+            onChangeGrade={() => setActiveSection('grades')}
+            onSelectGrade={selectActiveGrade}
+            onBuyGrade={() => openActivationModalForGrade(selectedGrade.id, 'teacher')}
+            isSubmitting={isGenerating}
+            activeStudioMode={remedialPosterMode}
+            onChangeStudioMode={setRemedialPosterMode}
+            latestRemedialPlan={latestRemedialPlan}
+            latestWallPoster={latestWallPoster}
+            prefillRequest={remedialPosterPrefill}
+            onGenerateRemedialPlan={handleGenerateRemedialPlan}
+            onGenerateWallPoster={handleGenerateWallPoster}
           />
         )}
 
@@ -3679,7 +4189,7 @@ function MainApp() {
       </main>
 
       {/* Subtle Discreet Footer with Messenger Contact */}
-      <footer className="no-print border-t border-[#E5DFD3] bg-white/70 mt-auto">
+      <footer className="no-print relative z-10 border-t border-[#E5DFD3] bg-white/70 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs text-[#52605B]">
           <span>رفيق الأستاذ الذكي — مناهج الجيل الثاني</span>
 
@@ -3719,7 +4229,11 @@ function MainApp() {
         <nav className="no-print lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-[#E5DFD3] px-1">
           <div
             className={`grid h-full items-center ${
-              navItems.length === 8 ? 'grid-cols-8' : 'grid-cols-7'
+              navItems.length >= 9
+                ? 'grid-cols-9'
+                : navItems.length === 8
+                ? 'grid-cols-8'
+                : 'grid-cols-7'
             }`}
           >
             {navItems.map((item) => {

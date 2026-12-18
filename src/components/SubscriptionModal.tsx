@@ -15,9 +15,9 @@ import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
   supabase,
-  normalizeSupabaseLevel,
   normalizeSupabaseRole,
   normalizeSupabaseStatus,
+  resolveSupabaseRowLevel,
   type SupabaseActivationCodeRow,
 } from '../supabase';
 import { SCHOOL_GRADES, type GradeId } from '../constants/grades';
@@ -68,7 +68,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   onOwnerUnlocked,
 }) => {
   const [selectedGradeId, setSelectedGradeId] = useState<GradeId>(
-    initialGradeId || 'prep'
+    initialGradeId || 'p1'
   );
   const [activationCodeInput, setActivationCodeInput] = useState('');
   const [buyerEmailInput, setBuyerEmailInput] = useState('');
@@ -139,7 +139,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
         if (!normalizedCode.startsWith('OWNER-')) {
           const { data: sbData, error: sbFetchErr } = await supabase
             .from('activation_codes')
-            .select('id, code, role, level, status, device_id, created_at')
+            .select('*')
             .eq('code', normalizedCode)
             .maybeSingle();
 
@@ -216,10 +216,10 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
 
         if (!finalLicense && verifiedSbRow) {
           const acctType = normalizeSupabaseRole(verifiedSbRow.role, normalizedCode);
-          const allowedLevel = normalizeSupabaseLevel(verifiedSbRow.level);
+          const allowedLevel = resolveSupabaseRowLevel(verifiedSbRow);
           const allowedLevelLabel =
             allowedLevel === 'all'
-              ? 'جميع المستويات'
+              ? 'جميع المستويات (9 مستويات)'
               : SCHOOL_GRADES.find((g) => g.id === allowedLevel)?.label || allowedLevel;
           finalLicense = {
             code: normalizedCode,
@@ -444,8 +444,30 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 </div>
               )}
             </div>
-            <p className="text-[11px] text-[#52605B] pt-1">
-              لفتح مستوى دراسي آخر أو إعادة تفعيل كود محفوظ على هذا الجهاز، يمكنك إدخال الكود أدناه.
+          </div>
+        )}
+
+        {unlockedGrades.length > 0 && (
+          <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#065F46]/25 space-y-2 text-xs">
+            <div className="font-bold text-[#065F46] flex items-center justify-between gap-2">
+              <span>المستويات المفتوحة حالياً على جهازك 🔓</span>
+              <span className="font-mono tabular-nums">{unlockedGrades.length} / 9</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {unlockedGrades.map((gid) => {
+                const g = SCHOOL_GRADES.find((item) => item.id === gid);
+                return (
+                  <span
+                    key={gid}
+                    className="px-2 py-0.5 rounded-md bg-white border border-[#065F46]/30 text-[#065F46] font-bold text-[11px]"
+                  >
+                    {g ? `${g.codePrefix} · ${g.shortLabel}` : gid}
+                  </span>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-[#52605B]">
+              إدخال كود سنة جديدة يضيفها إلى جهازك مباشرةً دون فقدان المستويات المفعلة سابقاً.
             </p>
           </div>
         )}
@@ -456,9 +478,9 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
             <label className="block text-xs font-bold text-[#065F46] mb-1.5 flex items-center gap-1.5">
               <KeyRound className="w-4 h-4" />
               <span>
-                {isProActive
-                  ? 'إدخال كود تفعيل لمستوى آخر'
-                  : 'أدخل كود تفعيل الاشتراك (أستاذ أو تلميذ)'}
+                {unlockedGrades.length > 0
+                  ? 'إضافة كود تفعيل لسنة أخرى (+ تفعيل سنة أخرى)'
+                  : 'أدخل كود تفعيل الاشتراك (لفتح المستوى المخصص أو ALL للجميع)'}
               </span>
             </label>
             <div className="flex items-center gap-2">

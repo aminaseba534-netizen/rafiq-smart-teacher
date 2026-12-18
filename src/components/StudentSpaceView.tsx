@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Gamepad2,
   GraduationCap,
   HelpCircle,
   KeyRound,
@@ -42,20 +43,35 @@ import {
   getSubjectsForGrade,
   type GradeDefinition,
   type GradeId,
+  type OfficialLevelCode,
 } from '../constants/grades';
 import { getCurriculumLessons } from '../constants/algerianCurriculumLessons';
 import type {
   InteractiveGameQuestion,
+  InteractiveLessonVisualData,
+  LessonWorkedExample,
   MilestoneBadge,
+  OfficialLessonText,
+  QuestQuestion,
+  StudentFlashcardItem,
   StudentPracticeResult,
+  StudentQuestProgressState,
   StudentStudyPlanResult,
   StudentSummaryResult,
   StudentTutorResult,
   StudyPlanPeriod,
 } from '../types';
 import { SvgDiagramFrame } from './SvgDiagramFrame';
+import { StudentQuestMode } from './StudentQuestMode';
+import { DigitalCertificateModal } from './DigitalCertificateModal';
+import {
+  computeWeeklyEvaluation,
+  loadStudentQuestProgress,
+  recordQuestLessonCompletion,
+} from '../utils/studentQuestProgress';
 
 export type StudentToolTab =
+  | 'quest'
   | 'summary'
   | 'practice'
   | 'tutor'
@@ -345,7 +361,34 @@ interface StudentSpaceViewProps {
   studentCompletedQuizzes: string[];
   onMarkQuizCompleted: (quizKey: string) => void;
   studentUnlockedBadges: string[];
+  unlockedGradeIds?: GradeId[];
+  onGenerateQuestChallenge?: (lesson: OfficialLessonText) => Promise<QuestQuestion[] | null>;
+  onGenerateQuestFlashcards?: (lesson: OfficialLessonText) => Promise<StudentFlashcardItem[] | null>;
+  onGenerateLessonInteractive?: (
+    lesson: OfficialLessonText
+  ) => Promise<InteractiveLessonVisualData | null>;
+  onGenerateWorkedExample?: (
+    lesson: OfficialLessonText,
+    exampleIndex: number
+  ) => Promise<LessonWorkedExample | null>;
 }
+
+const QUEST_LEVELS: Array<{
+  code: OfficialLevelCode;
+  gradeId: GradeId;
+  label: string;
+  cycle: 'primary' | 'middle';
+}> = [
+  { code: '1AP', gradeId: 'p1', label: '1AP · الأولى ابتدائي', cycle: 'primary' },
+  { code: '2AP', gradeId: 'p2', label: '2AP · الثانية ابتدائي', cycle: 'primary' },
+  { code: '3AP', gradeId: 'p3', label: '3AP · الثالثة ابتدائي', cycle: 'primary' },
+  { code: '4AP', gradeId: 'p4', label: '4AP · الرابعة ابتدائي', cycle: 'primary' },
+  { code: '5AP', gradeId: 'p5', label: '5AP · الخامسة ابتدائي', cycle: 'primary' },
+  { code: '1AM', gradeId: 'm1', label: '1AM · الأولى متوسط', cycle: 'middle' },
+  { code: '2AM', gradeId: 'm2', label: '2AM · الثانية متوسط', cycle: 'middle' },
+  { code: '3AM', gradeId: 'm3', label: '3AM · الثالثة متوسط', cycle: 'middle' },
+  { code: '4AM', gradeId: 'm4', label: '4AM · الرابعة متوسط', cycle: 'middle' },
+];
 
 export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   selectedGrade,
@@ -353,7 +396,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   studentName,
   onChangeStudentName,
   isGradeUnlocked,
-  trialAvailable,
+  trialAvailable: _trialAvailable,
   isAdmin,
   onUnlockGrade,
   onGenerateSummary,
@@ -384,8 +427,17 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   studentCompletedQuizzes,
   onMarkQuizCompleted,
   studentUnlockedBadges,
+  unlockedGradeIds,
+  onGenerateQuestChallenge,
+  onGenerateQuestFlashcards,
+  onGenerateLessonInteractive,
+  onGenerateWorkedExample,
 }) => {
-  const [activeTab, setActiveTab] = useState<StudentToolTab>('summary');
+  const [activeTab, setActiveTab] = useState<StudentToolTab>('quest');
+  const [questProgress, setQuestProgress] = useState<StudentQuestProgressState>(() =>
+    loadStudentQuestProgress()
+  );
+  const [showDigitalCertificate, setShowDigitalCertificate] = useState(false);
   const availableSubjects = getSubjectsForGrade(selectedGrade.id);
   const [subject, setSubject] = useState<string>(availableSubjects[0]);
   const [localError, setLocalError] = useState('');
@@ -472,7 +524,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
     setShowMiniAnswer(false);
   }, [latestTutor?.id]);
 
-  const canUseGrade = isGradeUnlocked || trialAvailable || isAdmin;
+  const canUseGrade = isGradeUnlocked || isAdmin;
   const curriculumCatalog = React.useMemo(
     () => getCurriculumLessons(selectedGrade.id, subject),
     [selectedGrade.id, subject]
@@ -827,74 +879,246 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
     }
   };
 
+  const activeQuestLevelObj =
+    QUEST_LEVELS.find((lvl) => lvl.gradeId === selectedGrade.id) ||
+    QUEST_LEVELS[0];
+  const weeklyEvaluation = computeWeeklyEvaluation(questProgress);
+  const weeklyCompletedCount = questProgress.weeklyCompletedIds.length;
+  const weeklyTarget = questProgress.weeklyTarget || 5;
+  const weeklyProgressPercent = Math.min(
+    100,
+    Math.round((weeklyCompletedCount / Math.max(1, weeklyTarget)) * 100)
+  );
+
+  const handleCompleteLessonQuest = (
+    lesson: OfficialLessonText,
+    correctCount: number,
+    totalCount: number,
+    wonChallenge: boolean
+  ) => {
+    const { nextProgress, justReachedWeeklyGoal, starsEarned } = recordQuestLessonCompletion(
+      questProgress,
+      lesson,
+      correctCount,
+      totalCount,
+      wonChallenge
+    );
+    setQuestProgress(nextProgress);
+
+    if (wonChallenge) {
+      const questKey = `quest_${lesson.id}`;
+      if (!studentCompletedQuizzes.includes(questKey)) {
+        onMarkQuizCompleted(questKey);
+        const { newMilestones } = onAddPoints(20, `اجتياز محطة: ${lesson.title}`);
+        if (starsEarned > 0) {
+          onAddStars(starsEarned);
+        }
+        if (newMilestones.length > 0) {
+          setMilestoneCelebrationBanner(
+            `🏆 مبروك! وصلت إلى ${newMilestones[newMilestones.length - 1]} نقطة وفتحت وساماً جديداً!`
+          );
+        }
+      }
+      if (justReachedWeeklyGoal) {
+        setShowDigitalCertificate(true);
+      }
+    }
+  };
+
+  const weeklyBadgeStyles =
+    weeklyEvaluation.tier === 'excellent'
+      ? 'bg-[#FEF3C7] hover:bg-[#FDE68A] border-[#F59E0B] text-[#92400E]'
+      : weeklyEvaluation.tier === 'average'
+        ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE] border-[#1D4ED8]/45 text-[#1D4ED8]'
+        : 'bg-[#FFF7ED] hover:bg-[#FFEDD5] border-[#EA580C]/45 text-[#9A3412]';
+
   return (
     <div className="space-y-5">
-      {/* Top Student Bar: Student Name + Grade Switcher + Points Indicator + 5 Tool Tabs */}
+      {/* Interactive Hero Top Bar (الشريط العلوي التفاعلي) */}
       <div className="no-print bg-white border border-[#DBEAFE] rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h1 className="font-serif text-xl sm:text-2xl font-bold text-[#1D4ED8] flex items-center gap-2">
-              <GraduationCap className="w-6 h-6 shrink-0" />
-              <span>فضاء التلميذ — المراجعة الذكية والمنهاج الجزائري</span>
-            </h1>
-            <p className="text-xs sm:text-sm text-[#52605B]">
-              ملخصات مركزة، كويزات تفاعلية فورية بالصوت والنقاط (+20 نقطة)، تمارين بالحل المفصل، خطط مذاكرة أسبوعية، وشهادات تفوق رسمية للوالدين.
-            </p>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-serif text-xl sm:text-2xl font-bold text-[#1D4ED8] flex items-center gap-2">
+                <Gamepad2 className="w-6 h-6 shrink-0" />
+                <span>فضاء التلميذ — مغامرة التعلم الذكية</span>
+              </h1>
+              <span className="text-xs font-bold text-[#52605B]">
+                · المستوى: {activeQuestLevelObj.code}
+              </span>
+            </div>
+            <div className="text-xs sm:text-sm text-[#52605B] flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                البطل(ة):{' '}
+                <strong className="text-[#1A2421]">
+                  {studentName.trim() || 'أدخل اسمك أدناه'}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums font-semibold text-[#1D4ED8]">
+                {studentPoints} XP
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums font-semibold text-[#B45309]">
+                {studentStars} ⭐
+              </span>
+            </div>
           </div>
 
-          {/* Points + Golden Stars Pills + Grade Unlock Status */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {/* Clickable XP Points Pill */}
+          {/* Clickable Weekly Evaluation Badge + Unlock Status */}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setActiveTab('rewards')}
-              className="min-h-[38px] px-3.5 py-1.5 bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#F59E0B]/50 rounded-xl text-xs sm:text-sm font-bold text-[#92400E] inline-flex items-center gap-2 transition-all shadow-xs cursor-pointer"
-              title="انقر لفتح لوحة النقاط والبطاقات التشجيعية"
+              onClick={() => {
+                playStudentGameAudio('fanfare');
+                setShowDigitalCertificate(true);
+              }}
+              className={`min-h-[46px] px-4 py-2 rounded-2xl border-2 text-xs sm:text-sm font-black inline-flex items-center gap-2.5 shadow-xs transition-all cursor-pointer ${weeklyBadgeStyles}`}
+              title="اضغط لعرض الشهادة الرقمية الأسبوعية"
             >
-              <Trophy className="w-4 h-4 text-[#D97706]" />
-              <span>{studentPoints} نقطة XP</span>
-              <span className="text-[11px] font-normal text-[#B45309] bg-white/70 px-1.5 py-0.5 rounded-md">
-                {nextMilestone.symbol} {nextMilestone.title}
+              <span className="text-xl leading-none" aria-hidden="true">
+                {weeklyEvaluation.badge}
               </span>
-            </button>
-
-            {/* Golden Stars Counter Pill */}
-            <button
-              type="button"
-              onClick={() => setActiveTab('rewards')}
-              className="min-h-[38px] px-3 py-1.5 bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#D97706]/40 rounded-xl text-xs sm:text-sm font-bold text-[#B45309] inline-flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
-              title="مجموع النجوم الذهبية المكتسبة من إتمام الدروس"
-            >
-              <Star className="w-4 h-4 text-[#F59E0B] fill-[#F59E0B]" />
-              <span>{studentStars} نجمة ذهبية</span>
+              <div className="text-right leading-tight">
+                <span className="block text-[10px] font-semibold opacity-80">التقييم الأسبوعي</span>
+                <span className="block">
+                  {weeklyEvaluation.label}{' '}
+                  <span className="tabular-nums">
+                    ({weeklyEvaluation.hasAttempts ? `${weeklyEvaluation.accuracyPercent}%` : '0%'})
+                  </span>
+                </span>
+              </div>
+              <Award className="w-4 h-4 opacity-80 shrink-0" />
             </button>
 
             {isGradeUnlocked || isAdmin ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EFF6FF] border border-[#1D4ED8]/25 text-xs font-bold text-[#1D4ED8]">
+              <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EFF6FF] border border-[#1D4ED8]/25 text-xs font-bold text-[#1D4ED8]">
                 <Unlock className="w-3.5 h-3.5" />
-                <span>{selectedGrade.shortLabel} مفعّلة للتلميذ</span>
-              </span>
-            ) : trialAvailable ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#ECFDF5] border border-[#065F46]/25 text-xs font-bold text-[#065F46]">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>تجربة مجانية واحدة متاحة للتلميذ</span>
+                <span>{selectedGrade.shortLabel} مفعّلة 🔓</span>
               </span>
             ) : (
               <button
                 type="button"
                 onClick={onUnlockGrade}
-                className="min-h-[38px] px-3.5 py-1.5 bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#F59E0B]/50 text-[#92400E] text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shadow-xs"
+                className="min-h-[42px] px-3.5 py-2 bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#F59E0B]/50 text-[#92400E] text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>مقفل - يتطلب كود خاص بهذا المستوى</span>
+                <span>مقفل 🔒 — أدخل كود {activeQuestLevelObj.code}</span>
               </button>
             )}
           </div>
         </div>
 
+        {/* Weekly Lesson Progress Bar (e.g., 3/5) */}
+        <div className="bg-[#FAF8F5] border border-[#E5DFD3] rounded-2xl p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold">
+            <div className="flex items-center gap-2 text-[#1A2421]">
+              <Target className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+              <span>تقدّم إنجاز دروس الأسبوع</span>
+            </div>
+            <div className="flex items-center gap-2 tabular-nums">
+              <span className="text-[#1D4ED8]">
+                {weeklyCompletedCount} / {weeklyTarget} دروس
+              </span>
+              {weeklyCompletedCount >= weeklyTarget && (
+                <button
+                  type="button"
+                  onClick={() => setShowDigitalCertificate(true)}
+                  className="text-xs font-bold text-[#059669] hover:underline"
+                >
+                  افتح الشهادة الرقمية 🎓
+                </button>
+              )}
+            </div>
+          </div>
+          <div
+            className="w-full h-3 bg-white border border-[#D6CFC0] rounded-full overflow-hidden p-0.5"
+            role="progressbar"
+            aria-valuenow={weeklyCompletedCount}
+            aria-valuemin={0}
+            aria-valuemax={weeklyTarget}
+          >
+            <div
+              className="h-full bg-gradient-to-l from-[#059669] to-[#1D4ED8] rounded-full transition-all duration-500"
+              style={{ width: `${weeklyProgressPercent}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Quick 9-Level Selector (1AP-5AP & 1AM-4AM) + Student Name Input */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-0.5 items-end">
+          <div className="lg:col-span-7 space-y-1.5">
+            <span className="block text-xs font-semibold text-[#1A2421]">
+              اختر مستواك الدراسي (الابتدائي 1AP–5AP والمتوسط 1AM–4AM)
+            </span>
+            <div className="grid grid-cols-5 sm:grid-cols-9 gap-1.5">
+              {QUEST_LEVELS.map((lvl) => {
+                const isSelected = activeQuestLevelObj.code === lvl.code;
+                const levelUnlocked =
+                  isAdmin ||
+                  (unlockedGradeIds ? unlockedGradeIds.includes(lvl.gradeId) : isSelected && isGradeUnlocked);
+                return (
+                  <button
+                    key={lvl.code}
+                    type="button"
+                    onClick={() => {
+                      const matched = getGradeById(lvl.gradeId);
+                      if (matched) onSelectGrade(matched);
+                    }}
+                    title={lvl.label}
+                    className={`min-h-[44px] px-1.5 py-1.5 rounded-xl border text-xs font-black transition-all tabular-nums cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                      isSelected
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-xs'
+                        : levelUnlocked
+                          ? 'bg-[#ECFDF5] text-[#065F46] border-[#6EE7B7] hover:bg-[#D1FAE5]'
+                          : 'bg-[#FAF8F5] text-[#52605B] border-[#D6CFC0] hover:bg-[#EFF6FF] hover:border-[#1D4ED8]/50'
+                    }`}
+                  >
+                    <span>{lvl.code}</span>
+                    <span className="text-[10px] leading-none" aria-hidden="true">
+                      {levelUnlocked ? '🔓' : '🔒'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="lg:col-span-2">
+            <label className="block text-xs font-semibold text-[#1A2421] mb-1">
+              اسم التلميذ(ة)
+            </label>
+            <input
+              type="text"
+              maxLength={80}
+              value={studentName}
+              onChange={(e) => onChangeStudentName(e.target.value)}
+              placeholder="مثال: أمين بن علي"
+              className="w-full min-h-[42px] px-3 py-2 bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl text-xs sm:text-sm focus:outline-none focus:border-[#1D4ED8]"
+            />
+          </div>
+
+          <div className="lg:col-span-3">
+            <label className="block text-xs font-semibold text-[#1A2421] mb-1">
+              المادة (للأدوات الإضافية)
+            </label>
+            <select
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full min-h-[42px] px-3 py-2 bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl text-xs sm:text-sm font-semibold focus:outline-none focus:border-[#1D4ED8]"
+            >
+              {availableSubjects.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         {/* Milestone Celebration Banner */}
         {milestoneCelebrationBanner && (
-          <div className="p-3 bg-[#ECFDF5] border border-[#059669]/30 rounded-xl text-xs sm:text-sm font-bold text-[#065F46] flex items-center justify-between gap-3 animate-pulse">
+          <div className="p-3 bg-[#ECFDF5] border border-[#059669]/30 rounded-xl text-xs sm:text-sm font-bold text-[#065F46] flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Award className="w-5 h-5 text-[#059669] shrink-0" />
               <span>{milestoneCelebrationBanner}</span>
@@ -921,69 +1145,31 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           </div>
         )}
 
-        {/* Grade & Student Name Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
-          <div className="sm:col-span-5">
-            <label className="block text-xs font-semibold text-[#1A2421] mb-1">
-              السنة الدراسية للتلميذ
-            </label>
-            <select
-              value={selectedGrade.id}
-              onChange={(e) => {
-                const next = getGradeById(e.target.value);
-                if (next) onSelectGrade(next);
-              }}
-              className="w-full min-h-[42px] px-3 py-2 bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl text-xs sm:text-sm font-semibold focus:outline-none focus:border-[#1D4ED8]"
-            >
-              {SCHOOL_GRADES.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.label} — ({g.cycle})
-                </option>
-              ))}
-            </select>
-          </div>
+        {/* 6 Student Tool Tabs (Quest Mode First + Classic Tools Preserved) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('quest');
+              setLocalError('');
+            }}
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
+              activeTab === 'quest'
+                ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-sm'
+                : 'bg-[#EFF6FF] text-[#1D4ED8] border-[#DBEAFE] hover:bg-[#DBEAFE]'
+            }`}
+          >
+            <Gamepad2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">مغامرة الدروس</span>
+          </button>
 
-          <div className="sm:col-span-4">
-            <label className="block text-xs font-semibold text-[#1A2421] mb-1">
-              المادة الدراسية
-            </label>
-            <select
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              className="w-full min-h-[42px] px-3 py-2 bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl text-xs sm:text-sm font-semibold focus:outline-none focus:border-[#1D4ED8]"
-            >
-              {availableSubjects.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="sm:col-span-3">
-            <label className="block text-xs font-semibold text-[#1A2421] mb-1">
-              اسم التلميذ(ة) لطباعة الشهادات
-            </label>
-            <input
-              type="text"
-              maxLength={80}
-              value={studentName}
-              onChange={(e) => onChangeStudentName(e.target.value)}
-              placeholder="مثال: أمين بن علي"
-              className="w-full min-h-[42px] px-3 py-2 bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl text-xs sm:text-sm focus:outline-none focus:border-[#1D4ED8]"
-            />
-          </div>
-        </div>
-
-        {/* 5 Student Tool Tabs (Updated with Study Plan & Rewards Showcase) */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
           <button
             type="button"
             onClick={() => {
               setActiveTab('summary');
               setLocalError('');
             }}
-            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center ${
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
               activeTab === 'summary'
                 ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-sm'
                 : 'bg-[#FAF8F5] text-[#1A2421] border-[#E5DFD3] hover:bg-[#EFF6FF]'
@@ -999,7 +1185,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
               setActiveTab('practice');
               setLocalError('');
             }}
-            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center ${
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
               activeTab === 'practice'
                 ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-sm'
                 : 'bg-[#FAF8F5] text-[#1A2421] border-[#E5DFD3] hover:bg-[#EFF6FF]'
@@ -1015,7 +1201,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
               setActiveTab('tutor');
               setLocalError('');
             }}
-            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center ${
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
               activeTab === 'tutor'
                 ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-sm'
                 : 'bg-[#FAF8F5] text-[#1A2421] border-[#E5DFD3] hover:bg-[#EFF6FF]'
@@ -1031,7 +1217,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
               setActiveTab('study_plan');
               setLocalError('');
             }}
-            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center ${
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
               activeTab === 'study_plan'
                 ? 'bg-[#1D4ED8] text-white border-[#1D4ED8] shadow-sm'
                 : 'bg-[#FAF8F5] text-[#1A2421] border-[#E5DFD3] hover:bg-[#EFF6FF]'
@@ -1047,7 +1233,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
               setActiveTab('rewards');
               setLocalError('');
             }}
-            className={`col-span-2 sm:col-span-1 min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center ${
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
               activeTab === 'rewards'
                 ? 'bg-[#D97706] text-white border-[#D97706] shadow-sm'
                 : 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A] hover:bg-[#FEF3C7]'
@@ -1066,6 +1252,32 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
         >
           {localError}
         </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* TOOL 0: Quest Mode Adventure Game (official_texts)                   */}
+      {/* ==================================================================== */}
+      {activeTab === 'quest' && (
+        <StudentQuestMode
+          activeLevelCode={activeQuestLevelObj.code}
+          activeGradeId={activeQuestLevelObj.gradeId}
+          canUseGrade={canUseGrade}
+          onUnlockGrade={onUnlockGrade}
+          questProgress={questProgress}
+          onCompleteLessonQuest={handleCompleteLessonQuest}
+          onFetchAiChallenge={async (lesson) =>
+            onGenerateQuestChallenge ? onGenerateQuestChallenge(lesson) : null
+          }
+          onFetchAiFlashcards={async (lesson) =>
+            onGenerateQuestFlashcards ? onGenerateQuestFlashcards(lesson) : null
+          }
+          onFetchLessonInteractive={async (lesson) =>
+            onGenerateLessonInteractive ? onGenerateLessonInteractive(lesson) : null
+          }
+          onFetchWorkedExample={async (lesson, idx) =>
+            onGenerateWorkedExample ? onGenerateWorkedExample(lesson, idx) : null
+          }
+        />
       )}
 
       {/* ==================================================================== */}
@@ -3540,6 +3752,19 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           )}
         </div>
       )}
+
+      {/* Weekly Digital Certificate Modal (Triggered on 5/5 or clicking Weekly Evaluation Badge) */}
+      <DigitalCertificateModal
+        isOpen={showDigitalCertificate}
+        onClose={() => setShowDigitalCertificate(false)}
+        studentName={studentName}
+        levelCode={activeQuestLevelObj.code}
+        levelLabel={selectedGrade.label}
+        evaluation={weeklyEvaluation}
+        weeklyCompletedCount={weeklyCompletedCount}
+        weeklyTarget={weeklyTarget}
+        totalStars={studentStars}
+      />
     </div>
   );
 };

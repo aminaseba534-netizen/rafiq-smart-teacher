@@ -76,6 +76,7 @@ const ALLOWED_SVG_ATTRS = new Set([
   'gradientunits',
   'patternunits',
   'preserveaspectratio',
+  'data-hotspot',
 ]);
 
 const DANGEROUS_ATTR_VALUE = /(javascript:|vbscript:|data:text\/html|expression\(|url\(\s*['"]?\s*https?:)/i;

@@ -27,14 +27,7 @@ export interface GradeDefinition {
   cycle: GradeCycle;
 }
 
-export const SCHOOL_GRADES: GradeDefinition[] = [
-  {
-    id: 'prep',
-    label: 'القسم التحضيري',
-    shortLabel: 'تحضيري',
-    codePrefix: 'PREP',
-    cycle: 'التعليم التحضيري',
-  },
+export const PRIMARY_MIDDLE_GRADES: GradeDefinition[] = [
   { id: 'p1', label: 'السنة الأولى ابتدائي', shortLabel: '1 ابتدائي', codePrefix: '1AP', cycle: 'الطور الابتدائي' },
   { id: 'p2', label: 'السنة الثانية ابتدائي', shortLabel: '2 ابتدائي', codePrefix: '2AP', cycle: 'الطور الابتدائي' },
   { id: 'p3', label: 'السنة الثالثة ابتدائي', shortLabel: '3 ابتدائي', codePrefix: '3AP', cycle: 'الطور الابتدائي' },
@@ -44,12 +37,54 @@ export const SCHOOL_GRADES: GradeDefinition[] = [
   { id: 'm2', label: 'السنة الثانية متوسط', shortLabel: '2 متوسط', codePrefix: '2AM', cycle: 'الطور المتوسط' },
   { id: 'm3', label: 'السنة الثالثة متوسط', shortLabel: '3 متوسط', codePrefix: '3AM', cycle: 'الطور المتوسط' },
   { id: 'm4', label: 'السنة الرابعة متوسط', shortLabel: '4 متوسط', codePrefix: '4AM', cycle: 'الطور المتوسط' },
+];
+
+export const LEGACY_GRADES: GradeDefinition[] = [
+  {
+    id: 'prep',
+    label: 'القسم التحضيري',
+    shortLabel: 'تحضيري',
+    codePrefix: 'PREP',
+    cycle: 'التعليم التحضيري',
+  },
   { id: 's1', label: 'السنة الأولى ثانوي', shortLabel: '1 ثانوي', codePrefix: '1AS', cycle: 'الطور الثانوي' },
   { id: 's2', label: 'السنة الثانية ثانوي', shortLabel: '2 ثانوي', codePrefix: '2AS', cycle: 'الطور الثانوي' },
   { id: 's3', label: 'السنة الثالثة ثانوي', shortLabel: '3 ثانوي', codePrefix: '3AS', cycle: 'الطور الثانوي' },
 ];
 
+export const SCHOOL_GRADES: GradeDefinition[] = PRIMARY_MIDDLE_GRADES;
+
+export const OFFICIAL_LEVEL_CODES = [
+  '1AP',
+  '2AP',
+  '3AP',
+  '4AP',
+  '5AP',
+  '1AM',
+  '2AM',
+  '3AM',
+  '4AM',
+] as const;
+
+export type OfficialLevelCode = (typeof OFFICIAL_LEVEL_CODES)[number];
+
 export const ALL_GRADE_IDS: GradeId[] = SCHOOL_GRADES.map((g) => g.id);
+
+export function levelCodeToGradeId(rawCode: string | undefined): GradeId | undefined {
+  const clean = (rawCode || '').trim().toUpperCase();
+  if (!clean) return undefined;
+  const found = SCHOOL_GRADES.find((g) => g.codePrefix === clean || g.id.toUpperCase() === clean);
+  if (found) return found.id;
+  const legacy = LEGACY_GRADES.find((g) => g.codePrefix === clean || g.id.toUpperCase() === clean);
+  return legacy?.id;
+}
+
+export function gradeIdToLevelCode(gradeId: GradeId | string | undefined): OfficialLevelCode | string {
+  const found = SCHOOL_GRADES.find((g) => g.id === gradeId);
+  if (found) return found.codePrefix as OfficialLevelCode;
+  const legacy = LEGACY_GRADES.find((g) => g.id === gradeId);
+  return legacy?.codePrefix || String(gradeId || '');
+}
 
 export const PREPARATORY_ACTIVITIES: string[] = [
   'التعبير الشفوي والتواصل',
@@ -189,5 +224,8 @@ export function detectForeignLanguage(subject: string): ForeignLanguageCode | nu
 }
 
 export function getGradeById(id: string | undefined): GradeDefinition | undefined {
-  return SCHOOL_GRADES.find((g) => g.id === id);
+  return (
+    SCHOOL_GRADES.find((g) => g.id === id) ||
+    LEGACY_GRADES.find((g) => g.id === id)
+  );
 }

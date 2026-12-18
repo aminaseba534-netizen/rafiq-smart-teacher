@@ -357,6 +357,29 @@ function sanitizeStudentQuestionText(rawQuestion: unknown): string {
     .trim();
 }
 
+function sanitizeVoiceScriptForSpeech(raw: unknown): string {
+  const base = sanitizeStudentQuestionText(raw);
+  if (!base) return '';
+  let text = base;
+  try {
+    text = text.replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}]/gu, ' ');
+  } catch {
+    text = text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ' ');
+  }
+  return text
+    .replace(/[\u200D\uFE0F\u2600-\u27BF]/g, ' ')
+    .replace(/[*#_`~^|>]+/g, ' ')
+    .replace(/[•▪▫◦◆◇■□●○★☆✓✔✕✖✗✘]/g, ' ')
+    .replace(/[—–]+/g, '، ')
+    .replace(/\s*[:：]\s*/g, '، ')
+    .replace(/\n+/g, '. ')
+    .replace(/[()[\]{}«»"“”]/g, ' ')
+    .replace(/\s+([،.؛؟!,;?])/g, '$1')
+    .replace(/([،.؛؟!,;?]){2,}/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function sanitizeStudentPassageText(raw: unknown): string {
   const text = typeof raw === 'string' ? stripRoboticAiPhrases(raw) : '';
   if (!text) return '';
@@ -860,6 +883,47 @@ const GRADE_LABELS: Record<string, string> = {
 
 const VALID_GRADE_IDS = new Set(Object.keys(GRADE_LABELS));
 
+const PRIMARY_MIDDLE_CODE_TO_ID: Record<string, string> = {
+  '1AP': 'p1',
+  '2AP': 'p2',
+  '3AP': 'p3',
+  '4AP': 'p4',
+  '5AP': 'p5',
+  '1AM': 'm1',
+  '2AM': 'm2',
+  '3AM': 'm3',
+  '4AM': 'm4',
+};
+
+const GRADE_ID_TO_OFFICIAL_CODE: Record<string, string> = {
+  p1: '1AP',
+  p2: '2AP',
+  p3: '3AP',
+  p4: '4AP',
+  p5: '5AP',
+  m1: '1AM',
+  m2: '2AM',
+  m3: '3AM',
+  m4: '4AM',
+};
+
+function normalizeServerAllowedLevel(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'all';
+  const upper = trimmed.toUpperCase();
+  if (upper === 'ALL' || trimmed === 'جميع المستويات') return 'all';
+  if (PRIMARY_MIDDLE_CODE_TO_ID[upper]) return PRIMARY_MIDDLE_CODE_TO_ID[upper];
+  const lower = trimmed.toLowerCase();
+  if (VALID_GRADE_IDS.has(lower)) return lower;
+  return 'all';
+}
+
+function toSupabaseLevelCode(gradeIdOrAll?: string | null): string {
+  const normalized = normalizeServerAllowedLevel(gradeIdOrAll);
+  if (normalized === 'all') return 'ALL';
+  return GRADE_ID_TO_OFFICIAL_CODE[normalized] || normalized.toUpperCase();
+}
+
 const VALID_ASSESSMENT_TYPES = new Set([
   'تقويم تشخيصي',
   'تقويم مرحلي',
@@ -1102,9 +1166,10 @@ function getServerSupabaseClient() {
 interface SupabaseActivationCodeRow {
   id?: string | number;
   code: string;
-  role: string;
-  level: string;
-  status: string;
+  role?: string | null;
+  level?: string | null;
+  allowed_level?: string | null;
+  status?: string | null;
   device_id?: string | null;
   created_at?: string | null;
 }
@@ -1120,20 +1185,24 @@ function mapSupabaseRowToStoredLicense(
       ? 'student'
       : rawRole === 'teacher' || rawRole === 'أستاذ'
       ? 'teacher'
-      : rawRole === 'all'
+      : rawRole === 'all' || rawRole === 'الكل' || rawRole === 'all_spaces'
       ? 'all'
       : normalizedCode.startsWith('STUD-')
       ? 'student'
       : normalizedCode.startsWith('PROF-')
       ? 'teacher'
-      : localMatch?.accountType || 'teacher';
+      : localMatch?.accountType || 'all';
 
-  const rawLevel = String(row.level || '').trim();
-  const allowedLevel = VALID_GRADE_IDS.has(rawLevel)
-    ? rawLevel
-    : localMatch?.allowed_level && VALID_GRADE_IDS.has(localMatch.allowed_level)
-    ? localMatch.allowed_level
-    : 'all';
+  const rawLevel = String(row.allowed_level ?? row.level ?? '').trim();
+  const normalizedRowLevel = rawLevel ? normalizeServerAllowedLevel(rawLevel) : '';
+  const allowedLevel =
+    rawLevel.toUpperCase() === 'ALL'
+      ? 'all'
+      : normalizedRowLevel && VALID_GRADE_IDS.has(normalizedRowLevel)
+      ? normalizedRowLevel
+      : localMatch?.allowed_level && VALID_GRADE_IDS.has(localMatch.allowed_level)
+      ? localMatch.allowed_level
+      : 'all';
   const allowedLevelLabel =
     allowedLevel !== 'all' ? GRADE_LABELS[allowedLevel] : 'جميع المستويات';
 
@@ -1177,7 +1246,7 @@ async function fetchSupabaseCodeRow(
     const supabase = getServerSupabaseClient();
     const { data, error } = await supabase
       .from('activation_codes')
-      .select('id, code, role, level, status, device_id, created_at')
+      .select('*')
       .eq('code', code)
       .maybeSingle();
     if (error || !data) return null;
@@ -1195,7 +1264,7 @@ async function fetchAllSupabaseCodes(): Promise<{
     const supabase = getServerSupabaseClient();
     const { data, error } = await supabase
       .from('activation_codes')
-      .select('id, code, role, level, status, device_id, created_at')
+      .select('*')
       .order('created_at', { ascending: false });
     if (error) {
       return { rows: [], error: error.message };
@@ -1214,18 +1283,39 @@ async function insertSupabaseCodes(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const supabase = getServerSupabaseClient();
-    const payload = entries.map((e) => ({
-      code: e.code,
-      role: e.accountType || 'teacher',
-      level: e.allowed_level || 'all',
-      status: e.status || 'unused',
-      device_id: e.boundDeviceId || null,
-    }));
-    const { error } = await supabase.from('activation_codes').insert(payload);
-    if (error) {
-      return { ok: false, error: error.message };
+    const fullPayload = entries.map((e) => {
+      const levelCode = toSupabaseLevelCode(e.allowed_level);
+      return {
+        code: e.code,
+        role: e.accountType || 'all',
+        level: levelCode,
+        allowed_level: levelCode,
+        status: e.status || 'unused',
+        device_id: e.boundDeviceId || null,
+      };
+    });
+    const { error } = await supabase.from('activation_codes').insert(fullPayload);
+    if (!error) return { ok: true };
+
+    const msgLower = error.message.toLowerCase();
+    if (
+      error.code === '42703' ||
+      error.code === 'PGRST204' ||
+      msgLower.includes('allowed_level')
+    ) {
+      const fallbackPayload = entries.map((e) => ({
+        code: e.code,
+        role: e.accountType || 'all',
+        level: toSupabaseLevelCode(e.allowed_level),
+        status: e.status || 'unused',
+        device_id: e.boundDeviceId || null,
+      }));
+      const retry = await supabase.from('activation_codes').insert(fallbackPayload);
+      if (!retry.error) return { ok: true };
+      return { ok: false, error: retry.error.message };
     }
-    return { ok: true };
+
+    return { ok: false, error: error.message };
   } catch (err) {
     return {
       ok: false,
@@ -1780,13 +1870,7 @@ async function assertUserEntitlement(
     throw err;
   }
 
-  const spaceUsedTrials = requestedScope === 'student' ? usedStudentTrialDevices : usedTeacherTrialDevices;
-  const spaceTrialLocks = requestedScope === 'student' ? studentTrialLocks : teacherTrialLocks;
-
-  if (!clientTrialUsed && !spaceUsedTrials.has(deviceId) && !spaceTrialLocks.has(deviceId)) {
-    return { actorId: deviceId, isAdmin: false, isFreeTrial: true, scope: requestedScope };
-  }
-
+  // All 9 levels are locked by default until activated via an activation code
   const err = new Error('GRADE_LOCKED');
   (err as Error & { statusCode?: number }).statusCode = 402;
   throw err;
@@ -2043,19 +2127,24 @@ async function startServer() {
     if (!Object.prototype.hasOwnProperty.call(LICENSE_DURATION_META, duration)) {
       return res.status(400).json({ error: 'INVALID_DURATION', message: 'مدة الاشتراك غير صالحة.' });
     }
-    const rawAllowedLevel =
+    const rawAllowedLevelInput =
       typeof body.allowed_level === 'string'
         ? body.allowed_level.trim()
         : typeof body.allowedLevel === 'string'
         ? body.allowedLevel.trim()
         : '';
-    if (!rawAllowedLevel || !VALID_GRADE_IDS.has(rawAllowedLevel)) {
+    const isAllSelected = rawAllowedLevelInput.toUpperCase() === 'ALL';
+    const rawAllowedLevel = isAllSelected
+      ? 'all'
+      : normalizeServerAllowedLevel(rawAllowedLevelInput);
+    if (!rawAllowedLevelInput || (!isAllSelected && !VALID_GRADE_IDS.has(rawAllowedLevel))) {
       return res.status(400).json({
         error: 'INVALID_ALLOWED_LEVEL',
-        message: 'يرجى اختيار مستوى دراسي واحد صحيح لتخصيص الكود (إجباري).',
+        message: 'يرجى اختيار مستوى دراسي واحد صحيح أو خيار جميع المستويات لتخصيص الكود.',
       });
     }
-    const allowedLevelLabel = GRADE_LABELS[rawAllowedLevel];
+    const allowedLevelLabel =
+      rawAllowedLevel === 'all' ? 'جميع المستويات (1AP-5AP / 1AM-4AM)' : GRADE_LABELS[rawAllowedLevel];
 
     const rawQty = Number(body.quantity ?? 1);
     const quantity = Number.isFinite(rawQty) ? Math.min(50, Math.max(1, Math.floor(rawQty))) : 1;
@@ -3155,6 +3244,8 @@ ${
       const lessonsCovered = String(body.lessonsCovered ?? '').trim();
       const duration = String(body.duration ?? 'ساعة واحدة').trim();
       const academicYear = String(body.academicYear ?? '2026 / 2027').trim();
+      const term = String(body.term ?? '').trim().slice(0, 80);
+      const officialLessonsContext = String(body.officialLessonsContext ?? '').trim().slice(0, 5000);
 
       if (!subject || !level || !lessonsCovered) {
         return res.status(400).json({
@@ -3177,6 +3268,8 @@ ${
       const foreignLang = detectForeignSubjectLanguage(subject);
       const langGuidance = buildLanguageGuidance(foreignLang, 'exam');
       const subjectKind = classifyExamSubjectKind(subject);
+      const isMathSubject = /رياضيات|منطق|math/i.test(subject);
+      const isArabicSubject = /عربية|قراءة|قواعد/i.test(subject);
       const requiresReadingPassage = !isPrep && (subjectKind === 'language' || subjectKind === 'humanities');
 
       const examSourceResolution = await resolveCurriculumSourceAutomatically({
@@ -3188,6 +3281,15 @@ ${
         resolvedLevel,
       });
       const retrievedExamSource = examSourceResolution.retrievedText;
+      const officialContextBlock = officialLessonsContext
+        ? `
+نصوص ودروس رسمية مختارة مباشرة من قاعدة بيانات المنهاج الجزائري (official_texts):
+"""
+${officialLessonsContext}
+"""
+التوجيه: ابنِ أسئلة الموضوع والسند بالاستناد المباشر إلى الدروس والنصوص المرفقة أعلاه وبما يناسب (${term || assessmentType}).`
+        : '';
+
       const examSourceBlock = retrievedExamSource
         ? `
 مرجع اختبار حقيقي مستخرج من مواقع التعليم الجزائرية (${
@@ -3199,85 +3301,79 @@ ${
 ${retrievedExamSource}
 """
 التعليمات الصارمة:
-- انسخ واعتمد محتوى النص (السند) والتمارين والأسئلة والوضعية الإدماجية والتصحيح النموذجي كما وردت في هذا المرجع الحقيقي بالضبط دون تحريف أو تأليف، مع تنظيمها وفق الهيكل المطلوب وسلّم التنقيط (${totalPoints} نقطة).`
+- اعتمد هذا المرجع مع الالتزام الصارم بالهيكلة الرسمية وسلّم التنقيط (${totalPoints} نقطة).`
         : '';
 
       const subjectStructureGuidance =
-        subjectKind === 'language' && !isPrep
+        isArabicSubject && !isPrep
           ? `
-0. السند / النص الكامل في بداية ورقة الاختبار (readingText و readingPassage — إجباري 100% لمواد اللغات):
-   - **ملزم 100%**: املأ الحقلين readingText (النص كاملاً) و readingPassage (title + body + attribution) بنص قراءة متكامل ومناسب لمستوى (${resolvedLevel}) وموضوع الدروس المقررة (${lessonsCovered}):
-     - readingText و readingPassage.body: نص أدبي أو تواصلي متكامل **من 10 إلى 15 سطراً** **مضبوط بالشكل التام (الحركات)** في اللغة العربية، أو بلغة المادة الأصيلة للفرنسية والإنجليزية والأمازيغية، مقسم إلى فقرات واضحة، مع الإشارة بوضوح إلى الكلمات المراد إعرابها (مثل وضعها بين قوسين) دون كتابة أي إجابة.
-     - readingPassage.title: عنوان مناسب للنص.
-     - readingPassage.attribution: مصدر النص أو الكاتب (مثلاً: "نص تربوي بتصرف").
-   - هيكلة التمارين الثلاثة في اللغات (مرتبطة مباشرة بالنص في readingText):
-     - التمرين الأول (البناء الفكري / أسئلة الفهم): اطرح أسئلة مباشرة حول هذا النص بالذات مثل: ("هات عنواناً مناسباً للنص"، "استخرج من النص..."، "اشرح الكلمتين التاليتين من النص ووظف إحداهما في جملة..."، إضافة إلى أسئلة الفهم المباشر).
-     - التمرين الثاني (البناء اللغوي): أعرب الكلمات المحددة من النص، واستخرج من النص ظواهر نحوية/صرفية/إملائية، وحوّل جملة من النص أو علّل رسمها.
-     - التمرين الثالث (التذوق الأدبي / الإتقان اللغوي): أسئلة حول الصور البيانية أو المحسنات البديعية أو توظيف القواعد اللغوية حسب الطور.`
+0. الهيكلة الرسمية الإجبارية لاختبار/فرض اللغة العربية (نص + فهم + لغة + وضعية إدماجية = ${totalPoints}/${totalPoints}):
+   - **السند / النص الكامل (readingText و readingPassage — إجباري 100%)**:
+     - readingText و readingPassage.body: نص أدبي أو تواصلي متكامل **مضبوط بالشكل التام (الحركات)** من 8 إلى 14 سطراً مناسباً لمستوى (${resolvedLevel}) ومرتبطاً بالدروس (${lessonsCovered})، مع وضع الكلمات المراد إعرابها بين قوسين دون كتابة أي إجابة.
+     - readingPassage.title: عنوان ملائم للنص.
+     - readingPassage.attribution: مصدر النص (مثل: "نص تربوي بتصرف").
+   - **مصفوفة exercises (تمرينان بالضبط في اللغة العربية)**:
+     - العنصر الأول (title: "أولاً: البناء الفكري (فهم النص)", points: ${totalPoints === 10 ? 3 : 6}): أسئلة فهم النص (هات عنواناً مناسباً، استخرج من النص، اشرح الكلمة ووظفها في جملة، أسئلة الفهم المباشر).
+     - العنصر الثاني (title: "ثانياً: البناء اللغوي (القواعد والإملاء)", points: ${totalPoints === 10 ? 3 : 6}): أسئلة الإعراب للكلمات الموضوعة بين قوسين في النص، الاستخراج النحوي/الصرفي/الإملائي، التحويل أو التعليل الإملائي.
+   - **الوضعية الإدماجية (situationIntegration)** (points: ${totalPoints === 10 ? 4 : 8}): سياق + سند + تعليمة تحرير فقرة مترابطة موظفاً القواعد المدروسة.`
+          : subjectKind === 'language' && !isPrep
+          ? `
+0. السند / النص الكامل في بداية ورقة الاختبار (readingText و readingPassage — إجباري 100% للغات الأجنبية):
+   - املأ readingText و readingPassage بنص قراءة متكامل بلغة المادة الأصيلة ومناسب لمستوى (${resolvedLevel}) والدروس (${lessonsCovered}).
+   - صمّم **3 تمارين متدرجة (exercises.length === 3)** (فهم النص، قواعد اللغة، وتطبيق) + **وضعية إدماجية (situationIntegration)** بمجموع ${totalPoints}/${totalPoints}.`
+          : isMathSubject && !isPrep
+          ? `
+0. الهيكلة الرسمية الإجبارية لاختبار/فرض الرياضيات (4 تمارين + وضعية إدماجية = ${totalPoints}/${totalPoints}):
+   - اترك readingText و readingPassage فارغين ("").
+   - **إجباري 100%**: يجب أن تحتوي مصفوفة exercises على **4 تمارين متدرجة بالضبط (exercises.length === 4)**:
+     - التمرين الأول (${totalPoints === 10 ? 1.5 : 3} ن): الحساب والعمليات / الأعداد.
+     - التمرين الثاني (${totalPoints === 10 ? 1.5 : 3} ن): الكسور / المقادير / التحويلات أو المعادلات حسب المستوى.
+     - التمرين الثالث (${totalPoints === 10 ? 1.5 : 3} ن): تمرين هندسة مع **رسم هندسي توضيحي ملون بـ svgDiagram** (مثلث، زاوية، مستطيل، مستقيمات متعامدة/متوازية...).
+     - التمرين الرابع (${totalPoints === 10 ? 1.5 : 3} ن): تطبيق أو تنظيم معطيات / مسألة قصيرة.
+   - **الوضعية الإدماجية (situationIntegration)** (${totalPoints === 10 ? 4 : 8} ن): مشكلة واقعية من محيط التلميذ الجزائري مع رسم توضيحي SVG عند الحاجة.`
           : subjectKind === 'humanities' && !isPrep
           ? `
-0. السند / الوثيقة المرجعية في بداية ورقة الاختبار (readingText و readingPassage — إجباري 100% لمواد التربية الإسلامية والاجتماعيات والمدنية والفلسفة):
-   - **ملزم 100%**: املأ الحقلين readingText و readingPassage بـ **السند (النص أو الوثيقة)** المعتمد المناسب لمستوى (${resolvedLevel}) وموضوع (${lessonsCovered}):
-     - readingPassage.title: عنوان السند (مثلاً: "السند (نص قرآني / حديث نبوي)" أو "السند التاريخي / الوثيقة الجغرافية / السند المدني").
-     - readingText و readingPassage.body: نص شرعي موثوق (آية كريمة أو حديث نبوي شريف مضبوط بالشكل) أو وثيقة تاريخية/جغرافية/مدنية/فلسفية واضحة ومضبوطة بالشكل (من 8 إلى 14 سطراً) يرتبط بها الاختبار.
-     - readingPassage.attribution: المرجع (مثلاً: "الكتاب المدرسي - بتصرف" أو اسم السورة/المرجع).
-   - اجعل التمرين الأول يطرح أسئلة فهم واستخراج مباشرة حول هذا السند/الوثيقة، وتليه التمارين المتدرجة لتطبيق مفاهيم الدروس المقررة.`
+0. الهيكلة الرسمية لمواد التربية الإسلامية والاجتماعيات والمدنية (3 تمارين + وضعية إدماجية = ${totalPoints}/${totalPoints}):
+   - املأ readingText و readingPassage بسند شرعي (آية/حديث) أو وثيقة تاريخية/جغرافية/مدنية مناسبة للدروس.
+   - صمّم **3 تمارين متدرجة بالضبط (exercises.length === 3)** + **وضعية إدماجية (situationIntegration)** بمجموع ${totalPoints}/${totalPoints}.`
           : `
-0. التدرج في المواد العلمية (${subject}):
-   - اترك حقول readingText و readingPassage فارغة ("") لأن الاختبار العلمي يبدأ مباشرة بالتمارين المتدرجة.
-   - صمّم 3 تمارين متدرجة تغطي الحساب والتطبيق والهندسة أو الظواهر العلمية مع الرسوم التوضيحية المناسبة.`;
+0. الهيكلة الرسمية للمواد العلمية والتكنولوجية (${subject}) (3 تمارين + وضعية إدماجية = ${totalPoints}/${totalPoints}):
+   - اترك readingText و readingPassage فارغين ("").
+   - صمّم **3 تمارين متدرجة بالضبط (exercises.length === 3)** تغطي المعارف والظواهر العلمية والتطبيق مع **رسوم توضيحية ملونة بـ svgDiagram** + **وضعية إدماجية (situationIntegration)** بمجموع ${totalPoints}/${totalPoints}.`;
 
       const prompt = `أنت أستاذ تعليم جزائري خبير ومفتش تربية وطنية تعدّ موضوع (${assessmentType}) رسمياً أصيلاً بصياغة أستاذ محترف داخل القسم، بعيداً تماماً عن أي عبارات آلية أو مقدمات مصطنعة.
-صمّم موضوع (${assessmentType}) مكتملاً وجاهزاً للطباعة على ورقة A4 وفق معايير وزارة التربية الوطنية الجزائرية (مناهج الجيل الثاني) مع الإجابة النموذجية وسلّم التنقيط المفصل:
+صمّم موضوع (${assessmentType}) مكتملاً وجاهزاً للطباعة على ورقة A4 وفق معايير وزارة التربية الوطنية الجزائرية (مناهج الجيل الثاني) مع التصحيح النموذجي وسلّم التنقيط المفصل على ${totalPoints}:
 - المستوى الدراسي: ${resolvedLevel}
 - المادة / النشاط: ${subject}
+- الفصل / المحور: ${term || 'حسب التدرج السنوي'}
 - نوع التقييم: ${assessmentType}
 - الدروس / الوحدات المقررة: ${lessonsCovered}
 - المدة الزمنية: ${duration}
 - السنة الدراسية: ${academicYear}
 - سلم التنقيط الإجمالي الإجباري: على ${totalPoints} نقاط (${totalPoints} نقطة بالضبط).
+${officialContextBlock}
 ${examSourceBlock}
 ${subjectStructureGuidance}
 
 القواعد البيداغوجية الصارمة لإعداد الموضوع بصياغة أستاذ أصيل:
 1. لغة تربوية جزائرية أصيلة ومنع أي صياغة آلية:
-   - يُمنع منعاً باتاً كتابة أي مقدمات أو عبارات روبوتية مثل ("بصفتي ذكاءً اصطناعياً"، "إليك الاختبار"، "يسعدني مساعدتك"، "بالطبع"). ادخل مباشرة في صلب الأسئلة بأسلوب الأستاذ الرسمي الرصين والسلس والمفهوم لتلميذ (${resolvedLevel}).
+   - يُمنع منعاً باتاً كتابة أي مقدمات أو عبارات روبوتية مثل ("بصفتي ذكاءً اصطناعياً"، "إليك الاختبار"، "يسعدني مساعدتك"). ادخل مباشرة في صلب الأسئلة بأسلوب الأستاذ الرسمي السلس.
 2. التدرج البيداغوجي الأصيل وورقة التلميذ الصافية 100%:
-   - احرص على بناء التمارين وفق التدرج الرسمي:
-     • **التمرين الأول** (استرجاع المعارف / أسئلة مباشرة واضحة ومحددة).
-     • **التمرين الثاني** (تطبيق وتوظيف الموارد والمهارات المكتسبة).
-     • **التمرين الثالث** (تحليل أو استثمار إضافي عند ملاءمته للمادة، بحيث يكون الموضوع متوازناً مع المدة ${duration})${
-        isPrep
-          ? ' — مع تكييف كامل لأطفال القسم التحضيري (أنشطة بصرية واضحة: التمييز، الربط، التلوين، العد أو التخطيط)'
-          : ''
-      }.
-     • **الوضعية الإدماجية** (تُختم بها الورقة): مشكلة واقعية من محيط التلميذ الجزائري تتكون من 3 عناصر صريحة:
-       1) **context (السياق)**: عرض المشكلة أو الموقف الواقعي بلغة عربية تربوية فصيحة.
-       2) **support (السند)**: سندات/وثائق أو معطيات عددية أو نصية واضحة (إضافة إلى svgDiagram عند الحاجة).
-       3) **task (التعليمة)**: تعليمات مركبة مرقمة ومحددة المطلوب بدقة.
-   - **منع صارم ومطلق**: يُمنع منعاً باتاً كتابة أي إجابة أو حل أو تلميح للحل داخل السند (readingText / readingPassage) أو الأسئلة (questions) أو التعليمات (instructions) أو الوضعية الإدماجية! اعرض الأسئلة الصافية فقط للتلميذ، وضع جميع الإجابات حصراً داخل قسم correction.
+   - **الوضعية الإدماجية**: مشكلة واقعية من محيط التلميذ الجزائري تتكون من:
+     1) **context (السياق)** 2) **support (السند)** 3) **task (التعليمة المرقمة)**.
+   - **منع صارم ومطلق**: يُمنع كتابة أي إجابة أو تلميح للحل داخل السند أو الأسئلة أو الوضعية الإدماجية! توضع الإجابات حصراً داخل قسم correction.
 3. فراغات وجداول الإجابة على الورقة المطبوعة (answerSpaces و answerLines):
-   - حدّد لكل سؤال في exercises مصفوفة answerSpaces (لكل سؤال index من 0 إلى questions.length - 1) ليتم رسم مساحة الإجابة المناسبة بعده مباشرة على الورقة:
-     - kind = "lines" للأسئلة المقالية أو الفهم أو الإعراب أو التعليل مع lineCount مناسب (2 للقصيرة، 3 إلى 5 للمتوسطة/الطويلة).
-     - kind = "box" لتمارين الإنشاء الهندسي أو الحساب المفصل أو التجارب أو البرهان مع boxHeight ("sm" أو "md" أو "lg").
-     - kind = "table" إذا طلب السؤال التصنيف أو المقارنة أو ملء جدول، مع تحديد tableHeaders (عناوين الأعمدة 2–4) و tableRows (عدد الصفوف الفارغة 2–5).
-   - حدّد في الوضعية الإدماجية answerLines (من 6 إلى 10 أسطر) لمساحة التحرير الكافية للتلميذ.
-4. دقة توزيع النقاط (سلّم التنقيط يساوي ${totalPoints}/${totalPoints} بالضبط):
-   - يجب أن يساوي مجموع نقاط جميع التمارين + نقطة الوضعية الإدماجية (${totalPoints}) بالضبط دون زيادة أو نقصان!
-   - وزّع النقطة على كل سؤال داخل التمرين بوضوح (في خانة pointsBreakdown داخل correction، وكذلك داخل صياغة التمرين أو التوزيع المنطقي المتوازن):
-     - للابتدائي والتحضيري (10/10): مثلاً التمرين الأول (2 ن) + التمرين الثاني (2 ن) + التمرين الثالث (2 ن) + الوضعية الإدماجية (4 ن) = 10 نقاط.
-     - للمتوسط والثانوي (20/20): مثلاً التمرين الأول (4 ن) + التمرين الثاني (4 ن) + التمرين الثالث (4 ن) + الوضعية الإدماجية (8 ن) = 20 نقطة (أو التمرين الأول 6 ن + التمرين الثاني 6 ن + الوضعية الإدماجية 8 ن = 20 نقطة).
+   - حدّد لكل سؤال في exercises مصفوفة answerSpaces (kind: "lines" | "box" | "table") وحدّد في الوضعية الإدماجية answerLines (6 إلى 10 أسطر).
+4. دقة توزيع النقاط (المجموع يساوي ${totalPoints}/${totalPoints} بالضبط):
+   - يجب أن يساوي مجموع نقاط exercises + situationIntegration.points تماماً ${totalPoints}.
    - تأكد أن مجموع نقاط steps في correction لكل تمرين يطابق بالضبط ex.points، وأن مجموع gradingGrid للوضعية الإدماجية يطابق بالضبط situationIntegration.points.
-5. الإجابة النموذجية وسلّم التنقيط (correction):
-   - قدم الإجابة النموذجية الدقيقة والكاملة لكل سؤال في كل تمرين مع تنقيط جزئي واضح في حقل pointsBreakdown (مثلاً: "01 ن" أو "0.5 ن")، وحلاً نموذجياً متكاملاً للوضعية الإدماجية مع شبكة تقييم معيارية (gradingGrid) وفق معايير الجيل الثاني (الوجاهة، الاستعمال السليم لأدوات المادة، الانسجام، الإتقان).
-6. الصور والرسوم التوضيحية الهندسية والعلمية القابلة للطباعة (svgDiagram و svgCaption):
-   - أدرج تلقائياً داخل التمارين والوضعية الإدماجية رسوماً توضيحية متجهة عالية الدقة بالأبيض والأسود مناسبة للطباعة A4 عند ملاءمتها للمادة:
-     - في الرياضيات: أشكال هندسية دقيقة بالأبعاد والزوايا القائمة والأحرف (A, B, C...) أو معلم متعامد أو مجسمات أو كسور.
-     - في الفيزياء والتكنولوجيا: دارات كهربائية نظامية (مولد، قاطعة، مصباح، أمبيرمتر)، أشعة ضوئية، قوى وأجسام، أو أوانٍ مخبرية.
-     - في العلوم الطبيعية: مخططات بيولوجية أو دورة أو خلية أو وثيقة بيانية نظيفة.
-     - في التاريخ والجغرافيا والمدنية والتربية الإسلامية: خط زمني أو أعمدة بيانية أو مخطط مناخي/سكاني أو خريطة مبسطة.
-     - في الابتدائي والتحضيري: رسومات خطية واضحة وبسيطة بالأسود والأبيض (ساعة، مجموعات للعد، أشكال هندسية للتلوين أو الربط، رسم توضيحي مساند للوضعية).
-   - أنشئ كود SVG نظيفاً ومستقلاً داخل svgDiagram بصيغة <svg viewBox="0 0 420 220" xmlns="http://www.w3.org/2000/svg">...</svg> بخلفية بيضاء وخطوط سوداء عالية التباين (stroke="#000000" stroke-width="2" fill="#FFFFFF" أو تظليل خفيف #E5E7EB) صالحة للطباعة A4 بالأبيض والأسود دون تداخل ودون أي وسوم script أو foreignObject.${langGuidance.promptRule}`;
+5. التصحيح النموذجي وسلّم التنقيط (correction):
+   - قدم الإجابة النموذجية الكاملة لكل سؤال مع pointsBreakdown واضح وشبكة تقييم معيارية للوضعية الإدماجية.
+6. الرسوم الهندسية والتوضيحية الملونة المدمجة بصيغة SVG (svgDiagram و svgCaption):
+   - **مطلوب في الرياضيات والعلوم والسنوات الأولى (1AP–3AP)**: أدرج داخل التمارين المناسبة رسوماً هندسية أو توضيحية واضحة ومرتبة بصيغة SVG:
+     - في الرياضيات: أشكال هندسية (مثلثات، مربعات، زوايا قائمة، كسور مقسّمة ملونة، ساعات، مستقيمات) بألوان تربوية واضحة (#2563EB, #16A34A, #EA580C, #FEF3C7) وحدود داكنة واضحة (#1E293B) وتسميات الأحرف والأبعاد.
+     - في العلوم والابتدائي: مخطط نباتي/دارات/أعضاء أو رسومات توضيحية بسيطة ملونة وواضحة للأطفال.
+   - أنشئ كود SVG نظيفاً ومستقلاً بصيغة <svg viewBox="0 0 420 210" xmlns="http://www.w3.org/2000/svg">...</svg> بخلفية فاتحة أو بيضاء عالية التباين ووضوح طباعي تام دون وسوم script أو foreignObject.${langGuidance.promptRule}`;
 
       const examSystemInstruction = `${langGuidance.systemInstruction}
 تنبيه صارم:
@@ -4418,6 +4514,763 @@ ${
       if (lockedTrialDevice) {
         studentTrialLocks.delete(lockedTrialDevice);
       }
+    }
+  });
+
+  // 5. Student Educational Quest Challenge (5 MCQ + True/False questions from official_texts)
+  app.post('/api/student/quest-challenge', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      await assertUserEntitlement(req, requestedGradeId, 'student');
+
+      const level = String(body.level ?? '').trim().slice(0, 20);
+      const subject = String(body.subject ?? '').trim().slice(0, 100);
+      const title = String(body.title ?? '').trim().slice(0, 200);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+
+      if (!title || !content) {
+        return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي';
+      const prompt = `أنت مصمم ألعاب تعليمية تربوية ممتعة لتلاميذ المرحلة الابتدائية في الجزائر (${resolvedLevel}).
+بناءً على نص الدرس الرسمي التالي:
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+- محتوى الدرس:
+"""
+${content}
+"""
+
+صمّم بالضبط 5 أسئلة تحدي ممتعة ومشوّقة ومناسبة لسن التلميذ باللغة العربية السهلة (أو لغة المادة عند اللزوم مثل الفرنسية/الإنجليزية مع تعليمة عربية مبسطة)، موزعة كالتالي:
+- 3 أسئلة اختيار من متعدد (type: "mcq") لكل سؤال 4 خيارات واضحة ومختلفة (واحد فقط صحيح).
+- سؤالان صح أم خطأ (type: "true_false") خياراتهما حصراً: ["صحيح", "خطأ"] و correctAnswer يكون "صحيح" أو "خطأ".
+
+قواعد مهمة:
+1. يجب أن تكون جميع الأسئلة مرتبطة بمحتوى الدرس المعطى أعلاه بدقة تامة.
+2. اجعل الأسلوب محفزاً وواضحاً للتلميذ.
+3. أرفق شرحاً تربوياً مختصراً (explanation) في سطر واحد لكل سؤال يفسّر الإجابة الصحيحة.
+4. تأكد أن correctAnswer يطابق حرفياً أحد عناصر options.`;
+
+      const response = await generateStructuredContent({
+        contents: prompt,
+        systemInstruction:
+          'أنت صانع ألعاب تعليمية ممتعة للتلاميذ في الجزائر. أنشئ 5 أسئلة تفاعلية دقيقة ومشوقة وأخرجها بصيغة JSON وفق المخطط المطلوب فقط.',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING },
+                  type: { type: Type.STRING },
+                  question: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  correctAnswer: { type: Type.STRING },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['id', 'type', 'question', 'options', 'correctAnswer', 'explanation'],
+              },
+            },
+          },
+          required: ['questions'],
+        },
+      });
+
+      const parsed = parseGeminiJson<{
+        questions?: Array<{
+          id?: string;
+          type?: string;
+          question?: string;
+          options?: string[];
+          correctAnswer?: string;
+          explanation?: string;
+        }>;
+      }>(response.text);
+
+      const rawList = Array.isArray(parsed?.questions) ? parsed.questions.slice(0, 5) : [];
+      const normalized = rawList
+        .map((q, idx) => {
+          const isTrueFalse =
+            q.type === 'true_false' ||
+            (Array.isArray(q.options) &&
+              q.options.length === 2 &&
+              q.options.includes('صحيح') &&
+              q.options.includes('خطأ'));
+          const options = isTrueFalse
+            ? ['صحيح', 'خطأ']
+            : Array.isArray(q.options)
+              ? q.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 4)
+              : [];
+          let correct = String(q.correctAnswer ?? '').trim();
+          if (isTrueFalse) {
+            correct = /خطأ|false|no/i.test(correct) ? 'خطأ' : 'صحيح';
+          } else if (options.length > 0 && !options.includes(correct)) {
+            options[0] = correct || options[0];
+            correct = options[0];
+          }
+          return {
+            id: String(q.id || `quest_q_${idx + 1}`).trim(),
+            type: (isTrueFalse ? 'true_false' : 'mcq') as 'mcq' | 'true_false',
+            question: String(q.question || '').trim(),
+            options,
+            correctAnswer: correct,
+            explanation: String(q.explanation || `الإجابة الصحيحة هي: ${correct}`).trim(),
+          };
+        })
+        .filter((q) => q.question && q.options.length >= 2 && q.correctAnswer);
+
+      return res.json({ data: { questions: normalized } });
+    } catch (error) {
+      return handleApiError(res, error);
+    }
+  });
+
+  async function generateStructuredInteraction<T>(params: {
+    input: string;
+    systemInstruction: string;
+    schema: Record<string, unknown>;
+  }): Promise<T> {
+    const ai = getGeminiClient();
+    const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+    let lastErr: unknown;
+
+    for (const model of modelsToTry) {
+      try {
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model,
+            input: params.input,
+            system_instruction: params.systemInstruction,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: params.schema,
+            },
+          }),
+          28000,
+          `GEMINI_TIMEOUT (${model})`
+        );
+        const text = interaction.output_text?.trim();
+        if (!text) {
+          throw new Error(`EMPTY_GEMINI_RESPONSE (${model})`);
+        }
+        return parseGeminiJson<T>(text);
+      } catch (err) {
+        lastErr = err;
+        if (isAuthOrKeyError(err)) throw err;
+        console.warn(
+          `Interactions API failed for model=${model}:`,
+          extractCleanErrorMessage(err)
+        );
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('GEMINI_GENERATION_FAILED');
+  }
+
+  // 6. Student Quick-Review Flashcards from official_texts
+  app.post('/api/student/flashcards', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      await assertUserEntitlement(req, requestedGradeId, 'student');
+
+      const level = String(body.level ?? '').trim().slice(0, 30);
+      const subject = String(body.subject ?? '').trim().slice(0, 100);
+      const title = String(body.title ?? '').trim().slice(0, 200);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+
+      if (!title || !content) {
+        return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي';
+      const foreignLang = detectForeignSubjectLanguage(subject);
+      const langNote =
+        foreignLang === 'fr'
+          ? 'صغ وجه البطاقة الأمامي بسؤال بسيط بالفرنسية (أو مع توضيح عربي مختصر) والخلفي بالإجابة الصحيحة الواضحة.'
+          : foreignLang === 'en'
+          ? 'صغ وجه البطاقة الأمامي بسؤال بسيط بالإنجليزية (أو مع توضيح عربي مختصر) والخلفي بالإجابة الصحيحة الواضحة.'
+          : 'اكتب البطاقات بلغة عربية فصيحة واضحة ومناسبة لمستوى التلميذ.';
+
+      const prompt = `أنت أستاذ مبدع في تحويل الدروس إلى بطاقات مراجعة سريعة (Flashcards) تساعد تلاميذ (${resolvedLevel}) على الحفظ والاستيعاب قبل الامتحان.
+معلومات الدرس:
+- المادة: ${subject}
+- العنوان: ${title}
+- المحتوى:
+"""
+${content}
+"""
+
+أنشئ 6 بطاقات مراجعة سريعة مركزة (front: سؤال قصير ومباشر أو مصطلح على الوجه الأمامي، back: إجابة دقيقة ومختصرة وسهلة الحفظ على الوجه الخلفي، tip: تلميح ذكي قصير للحفظ).
+${langNote}`;
+
+      const parsed = await generateStructuredInteraction<{
+        cards?: Array<{ id?: string; front?: string; back?: string; tip?: string }>;
+      }>({
+        input: prompt,
+        systemInstruction:
+          'أنت خبير تعليمي تصمم بطاقات مراجعة سريعة للتلاميذ في الجزائر. أرجع JSON فقط مطابقاً للمخطط.',
+        schema: {
+          type: 'object',
+          properties: {
+            cards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  front: { type: 'string' },
+                  back: { type: 'string' },
+                  tip: { type: 'string' },
+                },
+                required: ['id', 'front', 'back'],
+              },
+            },
+          },
+          required: ['cards'],
+        },
+      });
+
+      const cards = (Array.isArray(parsed?.cards) ? parsed.cards : [])
+        .slice(0, 8)
+        .map((c, idx) => ({
+          id: String(c.id || `fc_${idx + 1}`).trim(),
+          front: sanitizeStudentQuestionText(c.front || ''),
+          back: sanitizeStudentQuestionText(c.back || ''),
+          tip: c.tip ? sanitizeStudentQuestionText(c.tip) : undefined,
+        }))
+        .filter((c) => c.front && c.back);
+
+      return res.json({ data: { cards } });
+    } catch (error) {
+      return handleApiError(res, error);
+    }
+  });
+
+  // 7. Teacher Official Remedial Pedagogy Plan (خطة المعالجة البيداغوجية)
+  app.post('/api/pedagogy/remedial-plan', async (req, res) => {
+    let lockedTrialDevice: string | null = null;
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      const { actorId, isFreeTrial } = await assertUserEntitlement(req, requestedGradeId, 'teacher');
+      if (isFreeTrial) {
+        teacherTrialLocks.add(actorId);
+        lockedTrialDevice = actorId;
+      }
+
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const level = String(body.level ?? '').trim().slice(0, 80);
+      const title = String(body.title ?? '').trim().slice(0, 220);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+
+      if (!subject || !title) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'يرجى تحديد المادة وعنوان الدرس لإعداد خطة المعالجة البيداغوجية.',
+        });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي';
+      const prompt = `أنت مفتش ومكوّن بيداغوجي جزائري متخصص في إعداد بطاقات المعالجة البيداغوجية للتلاميذ المتعثرين (مناهج الجيل الثاني).
+صمّم بطاقة معالجة بيداغوجية رسمية وعملية جاهزة للتطبيق والطباعة حول الدرس التالي:
+- المستوى: ${resolvedLevel}
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+${content ? `- محتوى الدرس المرجعي:\n"""\n${content}\n"""` : ''}
+
+المطلوب وفق المخطط الرسمي:
+1. targetCompetency: الكفاءة المستهدفة من حصة المعالجة.
+2. difficultyDiagnosis: مصفوفة من 3 إلى 4 أسباب دقيقة للتعثر (cause) مع مؤشر الملاحظة في القسم (indicator).
+3. studentGroups: تقسيم المتعثرين إلى 2 إلى 3 أفواج (groupName، profile: وصف الفوج، focusGoal: الهدف العلاجي المباشر).
+4. remedialActivities: من 3 إلى 4 أنشطة علاجية مبسطة ومتدرجة (من السهل إلى المتوسط)، لكل نشاط: stepNumber، activityTitle، simplifiedExplanation (شرح مبسط جداً بالأمثلة)، gradedExercise (تمرين تطبيقي علاجي متدرج)، teacherSupport (دور الأستاذ ومرافقته)، successIndicator (مؤشر تملك المعالجة).
+5. homeAdvice: توجيه عملي مختصر لولي الأمر لمرافقة التلميذ في المنزل.`;
+
+      const parsed = await generateStructuredInteraction<Record<string, unknown>>({
+        input: prompt,
+        systemInstruction:
+          'أنت مفتش بيداغوجي جزائري تصيغ بطاقة معالجة بيداغوجية رسمية دقيقة للتلاميذ المتعثرين. التزم بلغة تربوية جزائرية أصيلة وأخرج JSON فقط.',
+        schema: {
+          type: 'object',
+          properties: {
+            targetCompetency: { type: 'string' },
+            difficultyDiagnosis: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  cause: { type: 'string' },
+                  indicator: { type: 'string' },
+                },
+                required: ['cause', 'indicator'],
+              },
+            },
+            studentGroups: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  groupName: { type: 'string' },
+                  profile: { type: 'string' },
+                  focusGoal: { type: 'string' },
+                },
+                required: ['groupName', 'profile', 'focusGoal'],
+              },
+            },
+            remedialActivities: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  stepNumber: { type: 'integer' },
+                  activityTitle: { type: 'string' },
+                  simplifiedExplanation: { type: 'string' },
+                  gradedExercise: { type: 'string' },
+                  teacherSupport: { type: 'string' },
+                  successIndicator: { type: 'string' },
+                },
+                required: [
+                  'stepNumber',
+                  'activityTitle',
+                  'simplifiedExplanation',
+                  'gradedExercise',
+                  'teacherSupport',
+                  'successIndicator',
+                ],
+              },
+            },
+            homeAdvice: { type: 'string' },
+          },
+          required: [
+            'targetCompetency',
+            'difficultyDiagnosis',
+            'studentGroups',
+            'remedialActivities',
+            'homeAdvice',
+          ],
+        },
+      });
+
+      if (lockedTrialDevice) {
+        usedTeacherTrialDevices.add(lockedTrialDevice);
+        teacherTrialLocks.delete(lockedTrialDevice);
+      }
+      return res.json({ data: parsed });
+    } catch (error) {
+      return handleApiError(res, error);
+    } finally {
+      if (lockedTrialDevice) {
+        teacherTrialLocks.delete(lockedTrialDevice);
+      }
+    }
+  });
+
+  // 8. Teacher Classroom A4 Wall Poster Generator (تصميم معلقة جدارية A4)
+  app.post('/api/pedagogy/wall-poster', async (req, res) => {
+    let lockedTrialDevice: string | null = null;
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      const { actorId, isFreeTrial } = await assertUserEntitlement(req, requestedGradeId, 'teacher');
+      if (isFreeTrial) {
+        teacherTrialLocks.add(actorId);
+        lockedTrialDevice = actorId;
+      }
+
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const level = String(body.level ?? '').trim().slice(0, 80);
+      const title = String(body.title ?? '').trim().slice(0, 220);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+
+      if (!subject || !title) {
+        return res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'يرجى تحديد المادة وعنوان الدرس لتصميم المعلقة الجدارية.',
+        });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي';
+      const prompt = `أنت مصمم تربوي تصمم معلقة جدارية تعليمية بصيغة A4 لتُعلق على جدار القسم المدرسي الجزائري بحيث يقرأها التلاميذ بوضوح من بعيد.
+بيانات الدرس:
+- المستوى: ${resolvedLevel}
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+${content ? `- المحتوى المرجعي:\n"""\n${content}\n"""` : ''}
+
+صمّم معلقة جدارية بصرية قوية ومختصرة جداً:
+1. posterTitle: عنوان كبير جذاب وواضح جداً للمعلقة.
+2. subtitle: عبارة تعريفية قصيرة جداً في سطر واحد.
+3. visualBlocks: 3 إلى 4 بطاقات بصرية مركزة (تجنب الفقرات الطويلة!):
+   - icon: إيموجي معبر (مثل: ✏️، 💡، 📐، ⭐، 📖)
+   - heading: عنوان البطاقة القصير (كلمتان إلى 4 كلمات)
+   - largeText: القاعدة أو الفكرة الأساسية بصياغة موجزة جداً ومباشرة لتُطبع بخط عريض كبير
+   - example: مثال تطبيقي واحد واضح جداً ومشكول إن أمكن
+4. goldenRule: القاعدة الذهبية للدرس في جملة واحدة يحفظها جميع التلاميذ.
+5. svgDiagram: ارسم رمزاً أو مخططاً تعليمياً ملوّناً بسيطاً وجميلاً داخل <svg viewBox="0 0 420 200" xmlns="http://www.w3.org/2000/svg">...</svg> يساعد على الفهم البصري للدرس بألوان تعليمية زاهية (#2563EB, #16A34A, #EA580C, #FEF3C7) بدون أي script أو foreignObject.
+6. svgCaption: عنوان قصير أسفل الرسم التوضيحي.`;
+
+      const parsed = await generateStructuredInteraction<Record<string, unknown>>({
+        input: prompt,
+        systemInstruction:
+          'أنت مصمم معلقات جدارية تربوية للطباعة A4 في الأقسام الجزائرية. اكتب جملاً قصيرة جداً مركزة ومناسبة للخط العريض، وأخرج JSON فقط.',
+        schema: {
+          type: 'object',
+          properties: {
+            posterTitle: { type: 'string' },
+            subtitle: { type: 'string' },
+            visualBlocks: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  icon: { type: 'string' },
+                  heading: { type: 'string' },
+                  largeText: { type: 'string' },
+                  example: { type: 'string' },
+                },
+                required: ['icon', 'heading', 'largeText', 'example'],
+              },
+            },
+            goldenRule: { type: 'string' },
+            svgDiagram: { type: 'string' },
+            svgCaption: { type: 'string' },
+          },
+          required: ['posterTitle', 'subtitle', 'visualBlocks', 'goldenRule'],
+        },
+      });
+
+      if (lockedTrialDevice) {
+        usedTeacherTrialDevices.add(lockedTrialDevice);
+        teacherTrialLocks.delete(lockedTrialDevice);
+      }
+      return res.json({ data: parsed });
+    } catch (error) {
+      return handleApiError(res, error);
+    } finally {
+      if (lockedTrialDevice) {
+        teacherTrialLocks.delete(lockedTrialDevice);
+      }
+    }
+  });
+
+  // 9. Interactive SVG Diagram + Clickable Hotspots for Opened Lesson (official_texts)
+  app.post('/api/student/lesson-interactive', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      await assertUserEntitlement(req, requestedGradeId, 'student');
+
+      const level = String(body.level ?? '').trim().slice(0, 30);
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const title = String(body.title ?? '').trim().slice(0, 220);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+
+      if (!title || !content) {
+        return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي والمتوسط';
+      const foreignLang = detectForeignSubjectLanguage(subject);
+      const langRule =
+        foreignLang === 'fr'
+          ? 'اكتب التسميات والنصوص داخل الرسم والمناطق التفاعلية بالفرنسية المبسطة مع شرح عربي موجز للتلميذ، واجعل teacherVoiceScript بالفرنسية الواضحة مع فواصل ونقاط منظمة وبدون إيموجي أو رموز.'
+          : foreignLang === 'en'
+          ? 'اكتب التسميات والنصوص داخل الرسم والمناطق التفاعلية بالإنجليزية المبسطة مع شرح عربي موجز للتلميذ، واجعل teacherVoiceScript بالإنجليزية الواضحة مع فواصل ونقاط منظمة وبدون إيموجي أو رموز.'
+          : 'اكتب جميع التسميات والنصوص والمناطق التفاعلية بلغة عربية فصيحة سلسة، واكتب teacherVoiceScript بلغة عربية سليمة ومبسطة مع التشكيل الكامل (الحركات الإعرابية) والفواصل والنقاط بكثرة لتنظيم وقفات الصوت، وبدون أي إيموجي أو رموز (* أو #).';
+
+      const prompt = `أنت معلم خبير ومصمم رسوم توضيحية فنية تفاعلية (Real Interactive SVG Illustrations) لمناهج الجيل الثاني الجزائرية (${resolvedLevel}).
+معلومات الدرس من جدول official_texts:
+- المستوى: ${level || resolvedLevel}
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+- محتوى الدرس:
+"""
+${content}
+"""
+
+المطلوب تصميم لوحة توضيحية تفاعلية حقيقية وملوّنة لهذا الدرس:
+1. interactionMode: اختر الأنسب بدقة:
+   - "electric_circuit" إذا كان الدرس في الفيزياء/العلوم يدور حول دارة كهربائية أو مصباح أو قاطعة أو تيار.
+   - "anatomy_hotspots" إذا كان الدرس في العلوم الطبيعية (نبات بجذور وساق وأوراق وزهرة، جهاز تنفسي/هضمي/قلبي، كائنات حية).
+   - "math_fraction_geometry" إذا كان الدرس رياضيات (ساعة بعقارب، بيتزا كسور دائرية، مثلثات وأشكال هندسية ثلاثية الأبعاد، مسطرة).
+   - "geography_map" إذا كان جغرافيا أو تاريخ (خريطة طبيعية، جبال، بحر، صحراء وواحة، بوصلة، معلم تاريخي).
+   - "grammar_structure" إذا كان لغة عربية/فرنسية/إنجليزية (مشهد قصصي: كتاب مفتوح، قلم حبر، مصباح معرفة، شخصية كرتونية لطيفة).
+   - "general_hotspots" لأي درس آخر بمشهد توضيحي حقيقي معبّر.
+2. caption: عنوان توضيحي جذاب في سطر واحد.
+3. svgDiagram: ارسم مشهداً فنياً حقيقياً ومبهجاً بالأشكال الهندسية والمنحنيات داخل <svg viewBox="0 0 560 320" xmlns="http://www.w3.org/2000/svg">...</svg> بألوان زاهية متناسقة.
+   - قاعدة صارمة جداً: يُمنع منعاً باتاً رسم مخططات انسيابية (Flowcharts) أو مربعات مرقمة موصولة بأسهم! ارسم أشياءً حقيقية (نبتة، ساعة، بيتزا كسور، بطارية ومصباح، جبال وبوصلة، كتاب وقلم...).
+   - قسّم العناصر الأربعة الرئيسية المرسومة داخل مجموعات: <g data-hotspot="h1">...</g> و <g data-hotspot="h2">...</g> و <g data-hotspot="h3">...</g> و <g data-hotspot="h4">...</g> لكي تضيء عند لمسها.
+   - تجنّب وضع جمل طويلة أو بطاقات نصية متزاحمة داخل الـ SVG (لأن الشرح سيظهر في أزرار وبطاقة أسفل الرسم لمنع تداخل النصوص على الهاتف).
+   - يُمنع تماماً أي <script> أو on* attributes أو foreignObject أو style attributes.
+4. hotspots: مصفوفة من 4 عناصر تفاعلية تطابق المجموعات data-hotspot داخل الرسم:
+   - id: "h1", "h2", "h3", "h4"
+   - label: اسم العنصر القصير (كلمتان إلى 4 كلمات)
+   - xPercent: نسبة الموقع الأفقي من 12 إلى 88
+   - yPercent: نسبة الموقع العمودي من 14 إلى 86
+   - summary: شرح علمي مبسط ومرح ومشوق (جملة إلى جملتين).
+   - exampleOrTip: مثال لطيف أو نصيحة سريعة للحفظ.
+5. teacherVoiceScript: شرح صوتي تفاعلي مبسط وودود يلخص الدرس وكيفية استكشاف الرسم التفاعلي (4 إلى 6 جمل قصيرة منسجمة)، مضبوط بالشكل الكامل (التشكيل الكامل بالحركات الإعرابية)، مع استخدام الفواصل (،) والنقاط (.) بكثرة لوقفات تنفس طبيعية، وخالياً تماماً من الإيموجي والرموز.
+${langRule}`;
+
+      const parsed = await generateStructuredInteraction<{
+        interactionMode?: string;
+        caption?: string;
+        svgDiagram?: string;
+        hotspots?: Array<{
+          id?: string;
+          label?: string;
+          xPercent?: number;
+          yPercent?: number;
+          summary?: string;
+          exampleOrTip?: string;
+        }>;
+        teacherVoiceScript?: string;
+      }>({
+        input: prompt,
+        systemInstruction:
+          'أنت مصمم تعليمي تصنع رسوم SVG تعليمية دقيقة وتفاعلية للتلاميذ في الجزائر. أرجع JSON فقط مطابقاً للمخطط وبدون أي وسوم script.',
+        schema: {
+          type: 'object',
+          properties: {
+            interactionMode: { type: 'string' },
+            caption: { type: 'string' },
+            svgDiagram: { type: 'string' },
+            hotspots: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  label: { type: 'string' },
+                  xPercent: { type: 'number' },
+                  yPercent: { type: 'number' },
+                  summary: { type: 'string' },
+                  exampleOrTip: { type: 'string' },
+                },
+                required: ['id', 'label', 'xPercent', 'yPercent', 'summary'],
+              },
+            },
+            teacherVoiceScript: { type: 'string' },
+          },
+          required: ['interactionMode', 'caption', 'svgDiagram', 'hotspots', 'teacherVoiceScript'],
+        },
+      });
+
+      const validModes = new Set([
+        'anatomy_hotspots',
+        'electric_circuit',
+        'math_fraction_geometry',
+        'geography_map',
+        'grammar_structure',
+        'general_hotspots',
+      ]);
+      const mode = validModes.has(String(parsed?.interactionMode || ''))
+        ? String(parsed.interactionMode)
+        : 'general_hotspots';
+
+      const hotspots = (Array.isArray(parsed?.hotspots) ? parsed.hotspots : [])
+        .slice(0, 6)
+        .map((h, idx) => ({
+          id: String(h.id || `h${idx + 1}`).trim(),
+          label: String(idx + 1),
+          shortTitle: sanitizeStudentQuestionText(h.label || `نقطة ${idx + 1}`),
+          xPercent: Math.min(90, Math.max(10, Number(h.xPercent) || 20 + idx * 18)),
+          yPercent: Math.min(88, Math.max(12, Number(h.yPercent) || (idx % 2 === 0 ? 35 : 65))),
+          explanation: sanitizeStudentQuestionText(h.summary || ''),
+          example: h.exampleOrTip ? sanitizeStudentQuestionText(h.exampleOrTip) : undefined,
+        }))
+        .filter((h) => h.shortTitle && h.explanation);
+
+      return res.json({
+        data: {
+          lessonId: String(body.lessonId || title),
+          title,
+          interactionMode: mode,
+          caption: sanitizeStudentQuestionText(parsed?.caption || `رسم تفاعلي لدرس: ${title}`),
+          svgDiagram: String(parsed?.svgDiagram || ''),
+          hotspots,
+          teacherVoiceScript: sanitizeVoiceScriptForSpeech(parsed?.teacherVoiceScript || ''),
+          circuitInfo:
+            mode === 'electric_circuit'
+              ? {
+                  switchLabel: 'القاطعة',
+                  closedStateText: 'الدارة مغلقة — التيار الكهربائي يمر والمصباح متوهج!',
+                  openStateText: 'الدارة مفتوحة — اضغط على القاطعة لغلق الدارة وإشعال المصباح.',
+                  bulbXPercent: 82,
+                  bulbYPercent: 52,
+                  switchXPercent: 50,
+                  switchYPercent: 22,
+                }
+              : undefined,
+        },
+      });
+    } catch (error) {
+      return handleApiError(res, error);
+    }
+  });
+
+  // 10. Smart Voice Teacher Explanation Script (Web Speech API Reader)
+  app.post('/api/student/voice-explain', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      await assertUserEntitlement(req, requestedGradeId, 'student');
+
+      const level = String(body.level ?? '').trim().slice(0, 30);
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const title = String(body.title ?? '').trim().slice(0, 220);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+
+      if (!title || !content) {
+        return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي والمتوسط';
+      const foreignLang = detectForeignSubjectLanguage(subject);
+      const speechLanguage = foreignLang === 'fr' ? 'fr-FR' : foreignLang === 'en' ? 'en-US' : 'ar-SA';
+      const languageGuidanceText =
+        foreignLang === 'fr'
+          ? 'اكتب voiceScript بالفرنسية المبسطة المناسبة للنطق الصوتي الواضح، مع استخدام الفواصل والنقاط بكثرة لتنظيم وقفات الصوت، وتجنب أي إيموجي أو رموز (* أو #) داخل النص.'
+          : foreignLang === 'en'
+          ? 'اكتب voiceScript بالإنجليزية المبسطة المناسبة للنطق الصوتي الواضح، مع استخدام الفواصل والنقاط بكثرة لتنظيم وقفات الصوت، وتجنب أي إيموجي أو رموز (* أو #) داخل النص.'
+          : 'اكتب voiceScript باللغة العربية السليمة والمبسطة مع التشكيل الكامل (وضع الحركات الإعرابية الصحيحة: الفتحة والضمة والكسرة والسكون والشدة والتنوين على جميع الكلمات)، واستخدم الفواصل (،) والنقاط (.) بكثرة لتنظيم وقفات الصوت الطبيعية، وتجنب تماماً الإيموجي أو الرموز مثل (* أو # أو الأقواس) داخل فقرة الشرح لأنها تُربك محرك النطق.';
+
+      const prompt = `أنت المعلم الصوتي الذكي في منصة "رفيق الأستاذ الذكي". اشرح هذا الدرس للتلميذ (${resolvedLevel}) بأسلوب صوتي دافئ ومبسط وفصيح وغير آلي:
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+- المحتوى:
+"""
+${content}
+"""
+
+المطلوب:
+1. voiceScript: نص الشرح الصوتي الكامل من 5 إلى 7 جمل قصيرة واضحة، يبدأ بترحيب لطيف بالتلميذ، ثم يشرح الفكرة الأساسية بمثال بسيط قريب من واقع التلميذ، وينتهي بخلاصة سريعة تشجعه على التحدي. التزم بالتشكيل الكامل (الحركات الإعرابية) إذا كان النص بالعربية، وأكثر من الفواصل (،) والنقاط (.) لتنظيم وقفات القراءة الصوتية، وامنع تماماً استخدام أي إيموجي أو رموز Markdown (* أو # أو _).
+2. keyTakeaway: خلاصة ذهبية قصيرة في جملة واحدة واضحة ومشكّلة.
+${languageGuidanceText}`;
+
+      const parsed = await generateStructuredInteraction<{
+        voiceScript?: string;
+        keyTakeaway?: string;
+      }>({
+        input: prompt,
+        systemInstruction:
+          'أنت معلم جزائري خبير تقدم شرحاً صوتياً فصيحاً ومبسطاً ومشكّلاً بالكامل بالحركات الإعرابية لتلاميذ الابتدائي والمتوسط، مع فواصل ونقاط منظمة لوقفات الصوت، وبدون أي رموز أو إيموجي. أرجع JSON فقط مطابقاً للمخطط.',
+        schema: {
+          type: 'object',
+          properties: {
+            voiceScript: { type: 'string' },
+            keyTakeaway: { type: 'string' },
+          },
+          required: ['voiceScript', 'keyTakeaway'],
+        },
+      });
+
+      return res.json({
+        data: {
+          lessonId: String(body.lessonId || title),
+          title,
+          language: speechLanguage,
+          voiceScript: sanitizeVoiceScriptForSpeech(parsed?.voiceScript || content),
+          keyTakeaway: sanitizeVoiceScriptForSpeech(parsed?.keyTakeaway || title),
+        },
+      });
+    } catch (error) {
+      return handleApiError(res, error);
+    }
+  });
+
+  // 11. Student Step-by-Step Worked Example Generator ("مثال إضافي للتدريب 🔄")
+  app.post('/api/student/worked-example', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      await assertUserEntitlement(req, requestedGradeId, 'student');
+
+      const level = String(body.level ?? '').trim().slice(0, 30);
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const title = String(body.title ?? '').trim().slice(0, 220);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+      const count = Number(body.exampleIndex) || 1;
+
+      if (!title || !content) {
+        return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي والمتوسط';
+      const isSci =
+        subject.includes('رياضيات') ||
+        subject.includes('علوم') ||
+        subject.includes('فيزياء') ||
+        subject.includes('طبيعة') ||
+        subject.includes('علمي');
+
+      const prompt = `أنت معلم جزائري متميز لمناهج الجيل الثاني (${resolvedLevel}).
+صمّم مثالاً تطبيقياً محلولاً خطوة بخطوة لدرس:
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+- محتوى الدرس:
+"""
+${content}
+"""
+
+المطلوب:
+1. title: عنوان مشوّق للمثال (مثلاً: مثال تدريبي ${count + 1}: ...).
+2. badge: شارة لطيفة (مثلاً: "تدريب إضافي ⭐").
+3. question: سؤال أو وضعية تطبيقية من صميم الدرس، مكتوب بلغة عربية سليمة ومشكولة تشكيلاً كاملاً بالحركات الإعرابية.
+4. thoughtProcess: طريقة التفكير خطوة بخطوة بأسلوب مبسط جداً يُعلّم التلميذ كيف يحل بمفرده.
+5. finalAnswer: الحل النهائي النموذجي والمنظم مع إبراز النتيجة والتبرير.
+${
+  isSci
+    ? '6. svgIllustration: كود SVG نظيف وبسيط يوضح المسألة (مثل كسر أو شكل هندسي أو دارة أو نبتة) داخل <svg viewBox="0 0 240 160" xmlns="http://www.w3.org/2000/svg">...</svg> بألوان متناسقة، وبدون أي نصوص طويلة متزاحمة وبدون script.'
+    : ''
+}
+
+التزم بالتشكيل الكامل (الحركات الإعرابية) على نصوص السؤال وطريقة التفكير والحل النهائي.`;
+
+      const parsed = await generateStructuredInteraction<{
+        title?: string;
+        badge?: string;
+        question?: string;
+        thoughtProcess?: string;
+        finalAnswer?: string;
+        svgIllustration?: string;
+      }>({
+        input: prompt,
+        systemInstruction:
+          'أنت معلم خبير يصيغ أمثلة تعليمية محلولة خطوة بخطوة ومشروحة ببساطة ومشكولة بالحركات لتلاميذ الابتدائي والمتوسط. أرجع JSON فقط مطابقاً للمخطط.',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            badge: { type: 'string' },
+            question: { type: 'string' },
+            thoughtProcess: { type: 'string' },
+            finalAnswer: { type: 'string' },
+            svgIllustration: { type: 'string' },
+          },
+          required: ['title', 'question', 'thoughtProcess', 'finalAnswer'],
+        },
+      });
+
+      return res.json({
+        data: {
+          id: `${body.lessonId || title}_ai_${Date.now()}`,
+          title: sanitizeStudentQuestionText(parsed?.title || `مثال تدريبي إضافي (${count + 1})`),
+          badge: sanitizeStudentQuestionText(parsed?.badge || 'تدريب إضافي ⭐'),
+          question: sanitizeStudentQuestionText(parsed?.question || `سؤال تدريبي في ${title}`),
+          thoughtProcess: sanitizeStudentQuestionText(parsed?.thoughtProcess || 'نطبق القاعدة خطوة بخطوة.'),
+          finalAnswer: sanitizeStudentQuestionText(parsed?.finalAnswer || 'النتيجة صحيحة ومحققة.'),
+          svgIllustration: parsed?.svgIllustration ? String(parsed.svgIllustration).trim() : undefined,
+          isAiGenerated: true,
+        },
+      });
+    } catch (error) {
+      return handleApiError(res, error);
     }
   });
 

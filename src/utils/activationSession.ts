@@ -1,4 +1,9 @@
-import type { GradeId } from '../constants/grades';
+import {
+  OFFICIAL_LEVEL_CODES,
+  SCHOOL_GRADES,
+  gradeIdToLevelCode,
+  type GradeId,
+} from '../constants/grades';
 import type {
   ActivatedSessionRecord,
   ActiveProLicense,
@@ -8,7 +13,57 @@ import type {
 
 export const TEACHER_STATE_STORAGE_KEY = 'rafiq_teacher_state_v1';
 export const ACTIVATED_SESSION_STORAGE_KEY = 'rafiq_activated_session';
+export const UNLOCKED_LEVELS_STORAGE_KEY = 'unlockedLevels';
 export const DEVICE_ID_STORAGE_KEY = 'rafiq_device_id';
+
+export function readUnlockedLevelsFromStorage(): string[] {
+  try {
+    const raw = window.localStorage.getItem(UNLOCKED_LEVELS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const normalized = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const up = item.trim().toUpperCase();
+      if (up === 'ALL') {
+        OFFICIAL_LEVEL_CODES.forEach((c) => normalized.add(c));
+      } else {
+        const mapped = SCHOOL_GRADES.find(
+          (g) => g.codePrefix === up || g.id.toUpperCase() === up
+        );
+        if (mapped) normalized.add(mapped.codePrefix);
+      }
+    }
+    return Array.from(normalized);
+  } catch {
+    return [];
+  }
+}
+
+export function writeUnlockedLevelsToStorage(levels: string[]): void {
+  try {
+    const normalized = new Set<string>();
+    for (const lvl of levels) {
+      const up = String(lvl || '').trim().toUpperCase();
+      if (!up) continue;
+      if (up === 'ALL') {
+        OFFICIAL_LEVEL_CODES.forEach((c) => normalized.add(c));
+      } else {
+        const mapped = SCHOOL_GRADES.find(
+          (g) => g.codePrefix === up || g.id.toUpperCase() === up
+        );
+        if (mapped) normalized.add(mapped.codePrefix);
+      }
+    }
+    window.localStorage.setItem(
+      UNLOCKED_LEVELS_STORAGE_KEY,
+      JSON.stringify(Array.from(normalized))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function isValidDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(value.trim());
@@ -225,8 +280,28 @@ export function syncActivatedSessionFromState(
 
     if (!hasAnyUnlocked) {
       window.localStorage.removeItem(ACTIVATED_SESSION_STORAGE_KEY);
+      window.localStorage.removeItem(UNLOCKED_LEVELS_STORAGE_KEY);
       return;
     }
+
+    // Collect unlocked official level codes (1AP..5AP, 1AM..4AM)
+    const collectedLevelCodes = new Set<string>();
+    const addGradeOrAll = (lvl: GradeId | 'all' | undefined | null) => {
+      if (!lvl) return;
+      if (lvl === 'all') {
+        OFFICIAL_LEVEL_CODES.forEach((c) => collectedLevelCodes.add(c));
+      } else {
+        const codePrefix = gradeIdToLevelCode(lvl);
+        if (codePrefix) collectedLevelCodes.add(codePrefix);
+      }
+    };
+
+    Object.keys(unlockedTeacherLicenses).forEach((gid) => addGradeOrAll(gid as GradeId));
+    Object.keys(unlockedStudentLicenses).forEach((gid) => addGradeOrAll(gid as GradeId));
+    Object.keys(unlockedCodes).forEach((gid) => addGradeOrAll(gid as GradeId));
+    Object.keys(studentUnlockedCodes).forEach((gid) => addGradeOrAll(gid as GradeId));
+    if (proLicense) addGradeOrAll(proLicense.allowed_level || 'all');
+    if (studentProLicense) addGradeOrAll(studentProLicense.allowed_level || 'all');
 
     const existing = readActivatedSession();
     const firstTeacherLic = teacherLicenseEntries[0];
@@ -252,7 +327,7 @@ export function syncActivatedSessionFromState(
         firstStudentLic?.[1]?.accountType ||
         proLicense?.accountType ||
         studentProLicense?.accountType ||
-        (firstStudentCode && !firstTeacherCode ? 'student' : 'teacher'));
+        (firstStudentCode && !firstTeacherCode ? 'student' : 'all'));
 
     const fallbackLevel: GradeId | 'all' =
       overrideMeta?.unlockedLevel ||
@@ -310,6 +385,7 @@ export function syncActivatedSessionFromState(
 
     window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, record.device_id);
     window.localStorage.setItem(ACTIVATED_SESSION_STORAGE_KEY, JSON.stringify(record));
+    writeUnlockedLevelsToStorage(Array.from(collectedLevelCodes));
   } catch {
     // Ignore storage quota errors
   }

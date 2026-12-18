@@ -243,12 +243,23 @@ export interface ExamGradingCriterion {
   points: string;
 }
 
+export interface ExamPrefillRequest {
+  gradeId?: GradeId;
+  subject?: string;
+  assessmentType?: AssessmentType;
+  term?: string;
+  lessonsCovered?: string;
+  officialLessonsContext?: string;
+  requestId: number;
+}
+
 export interface GeneratedExam {
   id: string;
   gradeId: GradeId;
   level: string;
   subject: string;
   assessmentType: AssessmentType;
+  term?: string;
   academicYear: string;
   duration: string;
   totalPoints: number;
@@ -505,4 +516,178 @@ export interface PaymentSettings {
   facebookUrl?: string;
   whatsappUrl?: string;
   updatedAt?: unknown;
+}
+
+export interface OfficialLessonText {
+  id: string;
+  level: '1AP' | '2AP' | '3AP' | '4AP' | '5AP' | string;
+  subject: string;
+  term: string;
+  lesson_order: number;
+  title: string;
+  content: string;
+  created_at?: string | null;
+}
+
+export type QuestQuestionType = 'mcq' | 'true_false';
+
+export interface QuestQuestion {
+  id: string;
+  type: QuestQuestionType;
+  question: string;
+  options: string[];
+  correctAnswer: string;
+  explanation: string;
+}
+
+export interface CompletedQuestLessonRecord {
+  lessonId: string;
+  level: string;
+  subject: string;
+  title: string;
+  bestAccuracy: number;
+  stars: number;
+  correctCount: number;
+  totalCount: number;
+  completedAt: string;
+}
+
+export interface StudentQuestProgressState {
+  weekKey: string;
+  weeklyTarget: number;
+  weeklyCompletedIds: string[];
+  completedLessons: Record<string, CompletedQuestLessonRecord>;
+  totalCorrect: number;
+  totalAnswered: number;
+  updatedAt: string;
+}
+
+export type WeeklyEvaluationTier = 'excellent' | 'average' | 'needs_effort';
+
+export interface WeeklyEvaluationSummary {
+  tier: WeeklyEvaluationTier;
+  badge: string;
+  label: string;
+  accuracyPercent: number;
+  hasAttempts: boolean;
+}
+
+export interface StudentFlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  tip?: string;
+}
+
+export interface RemedialPedagogyPlan {
+  id: string;
+  gradeId: GradeId;
+  level: string;
+  subject: string;
+  title: string;
+  teacherName: string;
+  schoolName: string;
+  targetCompetency: string;
+  difficultyDiagnosis: Array<{
+    cause: string;
+    indicator: string;
+  }>;
+  studentGroups: Array<{
+    groupName: string;
+    profile: string;
+    focusGoal: string;
+  }>;
+  remedialActivities: Array<{
+    stepNumber: number;
+    activityTitle: string;
+    simplifiedExplanation: string;
+    gradedExercise: string;
+    teacherSupport: string;
+    successIndicator: string;
+  }>;
+  homeAdvice: string;
+  createdAt: string;
+}
+
+export interface ClassroomWallPoster {
+  id: string;
+  gradeId: GradeId;
+  level: string;
+  subject: string;
+  title: string;
+  posterTitle: string;
+  subtitle: string;
+  visualBlocks: Array<{
+    icon: string;
+    heading: string;
+    largeText: string;
+    example: string;
+  }>;
+  goldenRule: string;
+  svgDiagram?: string;
+  svgCaption?: string;
+  createdAt: string;
+}
+
+export type InteractiveSvgMode =
+  | 'anatomy_hotspots'
+  | 'electric_circuit'
+  | 'math_fraction_geometry'
+  | 'geography_map'
+  | 'grammar_structure'
+  | 'general_hotspots';
+
+export interface InteractiveSvgHotspot {
+  id: string;
+  label: string;
+  shortTitle: string;
+  explanation: string;
+  example?: string;
+  xPercent: number;
+  yPercent: number;
+  colorHex?: string;
+}
+
+export interface InteractiveLessonVisualData {
+  lessonId: string;
+  title: string;
+  caption: string;
+  interactionMode: InteractiveSvgMode;
+  svgDiagram: string;
+  hotspots: InteractiveSvgHotspot[];
+  circuitInfo?: {
+    switchLabel: string;
+    closedStateText: string;
+    openStateText: string;
+    bulbXPercent: number;
+    bulbYPercent: number;
+    switchXPercent: number;
+    switchYPercent: number;
+  };
+  teacherVoiceScript: string;
+}
+
+export interface LessonVoiceExplanationData {
+  lessonId: string;
+  title: string;
+  language: 'ar-SA' | 'fr-FR' | 'en-US';
+  voiceScript: string;
+  keyTakeaway?: string;
+}
+
+export interface LessonWorkedExample {
+  id: string;
+  title: string;
+  question: string;
+  thoughtProcess: string;
+  finalAnswer: string;
+  svgIllustration?: string;
+  badge?: string;
+  isAiGenerated?: boolean;
+}
+
+export interface LessonExplanationSectionData {
+  lessonId: string;
+  goldenRule: string;
+  examples: LessonWorkedExample[];
 }
