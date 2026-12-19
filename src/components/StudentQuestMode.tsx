@@ -4,10 +4,8 @@ import {
   Award,
   BookOpen,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Compass,
   Flame,
   Gamepad2,
@@ -51,8 +49,8 @@ import {
 } from '../utils/studentQuestProgress';
 import {
   buildFallbackLessonExplanation,
-  buildFallbackExtraWorkedExample,
   loadCachedLessonExplanation,
+  parseLessonContentBlocks,
   saveCachedLessonExplanation,
 } from '../utils/lessonExplanationFallback';
 import { sanitizeSvgDiagram } from '../utils/sanitizeSvg';
@@ -75,6 +73,35 @@ type QuestViewStage =
   | 'victory'
   | 'game_over';
 
+type QuestNavScreen = 'subjects' | 'terms' | 'lessons';
+
+const TERM_CARD_STYLES: Record<
+  CanonicalTermName,
+  { cardBg: string; border: string; iconBg: string; titleText: string; badgeBg: string }
+> = {
+  'الفصل الأول': {
+    cardBg: 'bg-gradient-to-br from-[#EFF6FF] via-white to-[#DBEAFE]/70',
+    border: 'border-[#3B82F6] hover:border-[#1D4ED8]',
+    iconBg: 'bg-[#DBEAFE] text-[#1D4ED8]',
+    titleText: 'text-[#1E3A8A]',
+    badgeBg: 'bg-[#2563EB] text-white',
+  },
+  'الفصل الثاني': {
+    cardBg: 'bg-gradient-to-br from-[#F0FDF4] via-white to-[#DCFCE7]/70',
+    border: 'border-[#22C55E] hover:border-[#15803D]',
+    iconBg: 'bg-[#DCFCE7] text-[#15803D]',
+    titleText: 'text-[#14532D]',
+    badgeBg: 'bg-[#16A34A] text-white',
+  },
+  'الفصل الثالث': {
+    cardBg: 'bg-gradient-to-br from-[#FFFBEB] via-white to-[#FEF3C7]/70',
+    border: 'border-[#F59E0B] hover:border-[#B45309]',
+    iconBg: 'bg-[#FEF3C7] text-[#B45309]',
+    titleText: 'text-[#78350F]',
+    badgeBg: 'bg-[#D97706] text-white',
+  },
+};
+
 interface StudentQuestModeProps {
   activeLevelCode: OfficialLevelCode;
   activeGradeId: GradeId;
@@ -94,7 +121,8 @@ interface StudentQuestModeProps {
   ) => Promise<InteractiveLessonVisualData | null>;
   onFetchWorkedExample?: (
     lesson: OfficialLessonText,
-    exampleIndex: number
+    exampleIndex: number,
+    previousQuestions?: string[]
   ) => Promise<LessonWorkedExample | null>;
   studentName?: string;
   onOpenExamSimulator?: (
@@ -125,8 +153,9 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   const [selectedTerm, setSelectedTerm] = useState<CanonicalTermName | 'ALL'>('الفصل الأول');
 
   const [stage, setStage] = useState<QuestViewStage>('map');
+  const [navScreen, setNavScreen] = useState<QuestNavScreen>('subjects');
   const [activeLesson, setActiveLesson] = useState<OfficialLessonText | null>(null);
-  const [showFullLessonText, setShowFullLessonText] = useState(false);
+  const [lessonFontSize, setLessonFontSize] = useState<'normal' | 'large' | 'xlarge'>('large');
 
   // Quiz Play State (Stage 3: 3 fast Hero questions + 3 hearts)
   const [isPreparingQuiz, setIsPreparingQuiz] = useState(false);
@@ -162,26 +191,29 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   const [isFlashcardFlipped, setIsFlashcardFlipped] = useState(false);
   const [masteredCardIds, setMasteredCardIds] = useState<string[]>([]);
 
-  // "الشرح المبسط والأمثلة المحلولة 💡" State
+  // "ملخص الدرس والعناصر الأساسية" + Worked Examples State
   const [explanationData, setExplanationData] = useState<LessonExplanationSectionData | null>(null);
   const [extraExamples, setExtraExamples] = useState<LessonWorkedExample[]>([]);
   const [isGeneratingExtraExample, setIsGeneratingExtraExample] = useState(false);
+  const [extraExampleError, setExtraExampleError] = useState('');
 
   useEffect(() => {
     if (!activeLesson) {
       setExplanationData(null);
       setExtraExamples([]);
+      setExtraExampleError('');
       return;
     }
     const cached = loadCachedLessonExplanation(activeLesson.id);
     if (cached) {
       setExplanationData(cached);
     } else {
-      const fallback = buildFallbackLessonExplanation(activeLesson);
-      saveCachedLessonExplanation(activeLesson.id, fallback);
-      setExplanationData(fallback);
+      const derived = buildFallbackLessonExplanation(activeLesson);
+      saveCachedLessonExplanation(activeLesson.id, derived);
+      setExplanationData(derived);
     }
     setExtraExamples([]);
+    setExtraExampleError('');
   }, [activeLesson?.id]);
 
   const handleRequestExtraExample = async () => {
@@ -191,25 +223,35 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       return;
     }
     playStudentGameAudio('click');
+    setExtraExampleError('');
     setIsGeneratingExtraExample(true);
     try {
-      const currentCount =
-        (explanationData?.examples.length || 3) + extraExamples.length;
+      const allDisplayedExamples = [
+        ...(explanationData?.examples || []),
+        ...extraExamples,
+      ];
+      const currentCount = allDisplayedExamples.length;
+      const previousQuestions = allDisplayedExamples
+        .map((item) => item.question)
+        .filter(Boolean);
+
       let newEx: LessonWorkedExample | null = null;
       if (onFetchWorkedExample) {
-        newEx = await onFetchWorkedExample(activeLesson, currentCount);
+        newEx = await onFetchWorkedExample(activeLesson, currentCount, previousQuestions);
       }
-      if (!newEx) {
-        newEx = buildFallbackExtraWorkedExample(activeLesson, currentCount);
+
+      if (newEx && newEx.question && newEx.finalAnswer) {
+        setExtraExamples((prev) => [...prev, newEx!]);
+        playStudentGameAudio('correct');
+      } else {
+        setExtraExampleError(
+          'تعذر توليد مثال تطبيقي جديد في هذه اللحظة، يرجى إعادة المحاولة بعد ثوانٍ.'
+        );
       }
-      setExtraExamples((prev) => [...prev, newEx!]);
-      playStudentGameAudio('correct');
     } catch {
-      const fallbackEx = buildFallbackExtraWorkedExample(
-        activeLesson,
-        (explanationData?.examples.length || 3) + extraExamples.length
+      setExtraExampleError(
+        'حدث خطأ في الاتصال أثناء توليد المثال التطبيقي من محتوى الدرس.'
       );
-      setExtraExamples((prev) => [...prev, fallbackEx]);
     } finally {
       setIsGeneratingExtraExample(false);
     }
@@ -253,7 +295,9 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
 
   useEffect(() => {
     setStage('map');
+    setNavScreen('subjects');
     setActiveLesson(null);
+    setSelectedSubject('');
     setSelectedTerm('الفصل الأول');
     loadLessonsForLevel(activeLevelCode);
   }, [activeLevelCode]);
@@ -274,11 +318,12 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   useEffect(() => {
     if (subjectSummaries.length === 0) {
       setSelectedSubject('');
+      setNavScreen('subjects');
       return;
     }
-    if (!subjectSummaries.some((s) => s.subject === selectedSubject)) {
-      setSelectedSubject(subjectSummaries[0].subject);
-      setSelectedTerm('الفصل الأول');
+    if (selectedSubject && !subjectSummaries.some((s) => s.subject === selectedSubject)) {
+      setSelectedSubject('');
+      setNavScreen('subjects');
     }
   }, [subjectSummaries, selectedSubject]);
 
@@ -337,7 +382,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
     }
     playStudentGameAudio('click');
     setActiveLesson(lesson);
-    setShowFullLessonText(false);
+    setExtraExampleError('');
     setLessonXp(0);
     setSurpriseCards(buildLessonSurpriseCards(lesson));
     setFlippedSurpriseIds([]);
@@ -345,6 +390,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
     setMatchCombo(0);
     setBestCombo(0);
     setStage('secret_card');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleToggleSurpriseCard = (cardId: string) => {
@@ -574,6 +620,16 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   const secretCard = activeLesson ? extractSecretCardPoints(activeLesson) : null;
   const activeQuestion = questions[currentIdx] || null;
   const activeSubjectTheme = getSubjectTheme(selectedSubject || activeLesson?.subject || '');
+  const parsedContentBlocks = useMemo(
+    () => (activeLesson?.content ? parseLessonContentBlocks(activeLesson.content) : []),
+    [activeLesson?.content]
+  );
+  const contentTextClass =
+    lessonFontSize === 'xlarge'
+      ? 'text-lg sm:text-2xl leading-[2.35]'
+      : lessonFontSize === 'large'
+        ? 'text-base sm:text-xl leading-[2.15]'
+        : 'text-sm sm:text-base leading-[1.95]';
 
   return (
     <div className="space-y-5" data-grade-id={activeGradeId}>
@@ -597,368 +653,369 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* STATE 1: QUEST MAP — Subject Tabs & Sequential Adventure Stations */}
+      {/* 3 INDEPENDENT DRILL-DOWN NAVIGATION SCREENS (Subjects -> Terms -> Lessons) */}
       {/* ================================================================= */}
       {stage === 'map' && (
         <div className="space-y-5">
-          {/* Subject Tabs Bar */}
-          <div className="bg-white border border-[#DBEAFE] rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-serif text-lg sm:text-xl font-bold text-[#1D4ED8] flex items-center gap-2">
-                  <Compass className="w-5 h-5 shrink-0" />
-                  <span>خريطة مغامرة الدروس ({activeLevelCode})</span>
-                </h2>
-                <p className="text-xs sm:text-sm text-[#52605B] mt-0.5">
-                  اختر مادة ثم افتح أي محطة لتقرأ بطاقة الأسرار وتكسب نجوم التحدي!
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-[#52605B] tabular-nums">
-                {lessons.length} محطة رسمية
+          {isLoadingLessons ? (
+            <div className="bg-white border border-[#DBEAFE] rounded-2xl py-14 flex flex-col items-center justify-center gap-2 text-[#1D4ED8] shadow-xs">
+              <Loader2 className="w-7 h-7 animate-spin" />
+              <span className="text-xs sm:text-sm font-semibold">
+                جارٍ تجهيز مواد ودروس {activeLevelCode}...
               </span>
             </div>
-
-            {isLoadingLessons ? (
-              <div className="py-10 flex flex-col items-center justify-center gap-2 text-[#1D4ED8]">
-                <Loader2 className="w-7 h-7 animate-spin" />
-                <span className="text-xs sm:text-sm font-semibold">
-                  جارٍ تجهيز محطات مغامرة {activeLevelCode}...
+          ) : fetchError ? (
+            <div className="p-6 rounded-2xl bg-[#FEF2F2] border border-[#DC2626]/25 text-center space-y-3">
+              <p className="text-xs sm:text-sm font-semibold text-[#991B1B]">{fetchError}</p>
+              <button
+                type="button"
+                onClick={() => loadLessonsForLevel(activeLevelCode)}
+                className="min-h-[40px] px-4 py-2 bg-[#1D4ED8] text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة التحميل</span>
+              </button>
+            </div>
+          ) : subjectSummaries.length === 0 ? (
+            <div className="p-6 text-center text-xs sm:text-sm text-[#52605B] bg-white rounded-2xl border border-[#E5DFD3]">
+              لا توجد دروس مسجلة لهذا المستوى حالياً.
+            </div>
+          ) : navScreen === 'subjects' ? (
+            /* ------------------------------------------------------------- */
+            /* الشاشة 1: اختيار المادة (بطاقات المواد فقط)                   */
+            /* ------------------------------------------------------------- */
+            <div className="bg-white border border-[#DBEAFE] rounded-3xl p-5 sm:p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4">
+                <div>
+                  <h2 className="font-serif text-xl sm:text-2xl font-black text-[#1D4ED8] flex items-center gap-2">
+                    <Compass className="w-6 h-6 shrink-0" />
+                    <span>الخطوة 1: اختر المادة الدراسية ({activeLevelCode})</span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#52605B] mt-1">
+                    {activeLevelCode.endsWith('AP')
+                      ? 'الطور الابتدائي (1AP إلى 5AP)'
+                      : 'الطور المتوسط (1AM إلى 4AM)'}{' '}
+                    — اضغط على المادة للانتقال إلى الفصول الدراسية.
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1.5 rounded-xl tabular-nums">
+                  {subjectSummaries.length} مواد · {lessons.length} درساً
                 </span>
               </div>
-            ) : fetchError ? (
-              <div className="p-5 rounded-xl bg-[#FEF2F2] border border-[#DC2626]/25 text-center space-y-3">
-                <p className="text-xs sm:text-sm font-semibold text-[#991B1B]">{fetchError}</p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {subjectSummaries.map((sub) => {
+                  const theme = getSubjectTheme(sub.subject);
+                  const percent =
+                    sub.total > 0 ? Math.round((sub.completed / sub.total) * 100) : 0;
+
+                  return (
+                    <button
+                      key={sub.subject}
+                      type="button"
+                      onClick={() => {
+                        playStudentGameAudio('click');
+                        setSelectedSubject(sub.subject);
+                        setNavScreen('terms');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className={`p-4 sm:p-5 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-3.5 cursor-pointer shadow-xs hover:shadow-md hover:scale-[1.01] ${theme.pastelBgClass} ${theme.borderClass}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-3xl leading-none" aria-hidden="true">
+                          {theme.icon}
+                        </span>
+                        <span className="text-xs font-black tabular-nums px-2.5 py-1 rounded-full bg-white/90 text-[#1A2421] border border-black/5">
+                          {percent}%
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <h3 className="font-serif text-base sm:text-lg font-black text-[#1A2421] leading-snug">
+                          {sub.subject}
+                        </h3>
+                        <span className="text-xs font-semibold text-[#52605B] tabular-nums block">
+                          {sub.completed} / {sub.total} دروس منجزة
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="w-full h-2 rounded-full overflow-hidden bg-white/80 border border-black/5">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${theme.badgeBgClass}`}
+                            style={{ width: `${percent}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-end text-xs font-black text-[#1D4ED8] gap-1">
+                          <span>دخول الفصول</span>
+                          <ChevronLeft className="w-4 h-4" />
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : navScreen === 'terms' ? (
+            /* ------------------------------------------------------------- */
+            /* الشاشة 2: اختيار الفصل (3 بطاقات كبيرة وملونة فقط + زر رجوع) */
+            /* ------------------------------------------------------------- */
+            <div className="bg-white border border-[#DBEAFE] rounded-3xl p-5 sm:p-6 space-y-6 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4">
                 <button
                   type="button"
-                  onClick={() => loadLessonsForLevel(activeLevelCode)}
-                  className="min-h-[40px] px-4 py-2 bg-[#1D4ED8] text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5"
+                  onClick={() => {
+                    playStudentGameAudio('click');
+                    setNavScreen('subjects');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="min-h-[42px] px-4 py-2 bg-[#FAF8F5] hover:bg-[#EFF6FF] border-2 border-[#CBD5E1] hover:border-[#1D4ED8] rounded-xl text-xs sm:text-sm font-black text-[#1A2421] hover:text-[#1D4ED8] inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>إعادة التحميل</span>
+                  <span>رجوع للمواد ⬅️</span>
                 </button>
-              </div>
-            ) : subjectSummaries.length === 0 ? (
-              <div className="p-6 text-center text-xs sm:text-sm text-[#52605B] bg-[#FAF8F5] rounded-xl border border-[#E5DFD3]">
-                لا توجد محطات مسجلة لهذا المستوى حالياً.
-              </div>
-            ) : (
-              <>
-                {/* Cycle Banner: Primary vs Middle */}
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-gradient-to-r from-[#EFF6FF] via-white to-[#F0FDF4] border border-[#BFDBFE] rounded-xl text-xs">
-                  <div className="flex items-center gap-2 font-bold text-[#1E3A8A]">
-                    <span className="text-base" aria-hidden="true">
-                      {activeLevelCode.endsWith('AP') ? '🎒' : '🎓'}
+
+                <div className="flex items-center gap-2.5">
+                  <span className="text-2xl" aria-hidden="true">
+                    {activeSubjectTheme.icon}
+                  </span>
+                  <div className="text-right">
+                    <span className="text-[11px] font-bold text-[#52605B] block">
+                      الخطوة 2: اختر الفصل الدراسي ({activeLevelCode})
                     </span>
-                    <span>
-                      {activeLevelCode.endsWith('AP')
-                        ? 'الطور الابتدائي (1AP إلى 5AP) · مناهج الجيل الثاني'
-                        : 'الطور المتوسط (1AM إلى 4AM) · مناهج الجيل الثاني'}
-                    </span>
+                    <h2 className="font-serif text-lg sm:text-2xl font-black text-[#1A2421]">
+                      مادة {selectedSubject}
+                    </h2>
                   </div>
-                  <span className="text-[11px] font-semibold text-[#52605B]">
-                    المستوى: {activeLevelCode}
-                  </span>
                 </div>
+              </div>
 
-                {/* 1. Rich Subject Cards with Progress Bars (0% to 100%) */}
-                <div className="space-y-2">
-                  <span className="block text-xs font-bold text-[#1A2421]">
-                    اختر المادة الدراسية (مع نسبة إنجاز الدروس):
-                  </span>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                    {subjectSummaries.map((sub) => {
-                      const active = sub.subject === selectedSubject;
-                      const theme = getSubjectTheme(sub.subject);
-                      const percent =
-                        sub.total > 0 ? Math.round((sub.completed / sub.total) * 100) : 0;
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {OFFICIAL_TERMS.map((tName, tIdx) => {
+                  const meta = TERM_METADATA[tName];
+                  const cardStyle = TERM_CARD_STYLES[tName];
+                  const termData = subjectCanonicalTerms[tName];
+                  const tTotal = termData?.lessons.length || 0;
+                  const tCompleted = termData?.completedCount || 0;
+                  const tPercent = tTotal > 0 ? Math.round((tCompleted / tTotal) * 100) : 0;
 
-                      return (
-                        <button
-                          key={sub.subject}
-                          type="button"
-                          onClick={() => {
-                            setSelectedSubject(sub.subject);
-                            setSelectedTerm('الفصل الأول');
-                          }}
-                          className={`p-3 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-2 cursor-pointer shadow-xs ${
-                            active
-                              ? `${theme.activeButtonClass} shadow-md scale-[1.01]`
-                              : 'bg-white border-[#E5DFD3] hover:border-[#94A3B8] hover:bg-[#FAF8F5]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="text-xl" aria-hidden="true">
-                              {theme.icon}
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-full ${
-                                active ? 'bg-white/20 text-white' : 'bg-[#FAF8F5] text-[#52605B]'
-                              }`}
-                            >
-                              {percent}%
-                            </span>
-                          </div>
+                  return (
+                    <button
+                      key={tName}
+                      type="button"
+                      onClick={() => {
+                        playStudentGameAudio('click');
+                        setSelectedTerm(tName);
+                        setNavScreen('lessons');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className={`p-6 rounded-3xl border-2 text-right transition-all flex flex-col justify-between gap-5 cursor-pointer shadow-sm hover:shadow-md hover:scale-[1.02] min-h-[210px] ${cardStyle.cardBg} ${cardStyle.border}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-3xl shadow-2xs ${cardStyle.iconBg}`}>
+                          <span aria-hidden="true">{meta.icon}</span>
+                        </div>
+                        <span className={`px-3 py-1 rounded-full text-xs font-black tabular-nums ${cardStyle.badgeBg}`}>
+                          {tTotal} {tTotal === 1 ? 'درس' : 'دروس'}
+                        </span>
+                      </div>
 
-                          <div>
-                            <span
-                              className={`block font-serif text-xs sm:text-sm font-black leading-snug truncate ${
-                                active ? 'text-white' : 'text-[#1A2421]'
-                              }`}
-                            >
-                              {sub.subject}
-                            </span>
-                            <span
-                              className={`text-[10px] tabular-nums block ${
-                                active ? 'text-white/80' : 'text-[#52605B]'
-                              }`}
-                            >
-                              {sub.completed} / {sub.total} محطات
-                            </span>
-                          </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-bold text-[#52605B] block">
+                          المحطة الفصلية {tIdx + 1}
+                        </span>
+                        <h3 className={`font-serif text-xl sm:text-2xl font-black ${cardStyle.titleText}`}>
+                          {tName}
+                        </h3>
+                        <p className="text-xs text-[#52605B] font-medium">
+                          {meta.season}
+                        </p>
+                      </div>
 
-                          {/* Progress bar under each subject */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs font-bold text-[#52605B] tabular-nums">
+                          <span>الإنجاز: {tCompleted} / {tTotal}</span>
+                          <span>{tPercent}%</span>
+                        </div>
+                        <div className="w-full h-2 bg-white/90 rounded-full overflow-hidden border border-black/5">
                           <div
-                            className={`w-full h-1.5 rounded-full overflow-hidden ${
-                              active ? 'bg-white/30' : 'bg-[#E2E8F0]'
+                            className="h-full bg-gradient-to-l from-[#059669] to-[#1D4ED8] rounded-full transition-all duration-500"
+                            style={{ width: `${tPercent}%` }}
+                          />
+                        </div>
+                        <div className={`pt-1 flex items-center justify-end text-xs font-black gap-1 ${cardStyle.titleText}`}>
+                          <span>عرض قائمة الدروس</span>
+                          <ChevronLeft className="w-4 h-4" />
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            /* ------------------------------------------------------------- */
+            /* الشاشة 3: قائمة دروس الفصل (بطاقات مستقلة لكل درس + زر رجوع) */
+            /* ------------------------------------------------------------- */
+            <div className="bg-white border border-[#DBEAFE] rounded-3xl p-5 sm:p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playStudentGameAudio('click');
+                    setNavScreen('terms');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="min-h-[42px] px-4 py-2 bg-[#FAF8F5] hover:bg-[#EFF6FF] border-2 border-[#CBD5E1] hover:border-[#1D4ED8] rounded-xl text-xs sm:text-sm font-black text-[#1A2421] hover:text-[#1D4ED8] inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>رجوع للفصول ⬅️</span>
+                </button>
+
+                <div className="flex items-center gap-2.5">
+                  <span className="text-2xl" aria-hidden="true">
+                    {TERM_METADATA[activeCanonicalTerm].icon}
+                  </span>
+                  <div className="text-right">
+                    <span className="text-[11px] font-bold text-[#52605B] block">
+                      {selectedSubject} · {activeLevelCode}
+                    </span>
+                    <h2 className="font-serif text-lg sm:text-2xl font-black text-[#1A2421]">
+                      دروس {activeCanonicalTerm} ({displayedStations.length})
+                    </h2>
+                  </div>
+                </div>
+              </div>
+
+              {displayedStations.length === 0 ? (
+                <div className="p-6 text-center text-xs sm:text-sm text-[#52605B] bg-[#FAF8F5] rounded-2xl border border-[#E5DFD3]">
+                  لا توجد دروس مسجلة في هذا الفصل حالياً.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {displayedStations.map((lesson, idx) => {
+                    const completedRecord = questProgress.completedLessons[lesson.id];
+                    const isCompleted = Boolean(completedRecord);
+                    const stationNumber = lesson.lesson_order || idx + 1;
+
+                    return (
+                      <button
+                        key={lesson.id}
+                        type="button"
+                        onClick={() => handleOpenStation(lesson)}
+                        className={`text-right rounded-2xl border-2 p-4 sm:p-5 transition-all flex flex-col justify-between gap-4 group cursor-pointer shadow-2xs hover:shadow-md hover:scale-[1.01] ${
+                          isCompleted
+                            ? 'bg-[#F0FDF4]/60 border-[#059669]/40 hover:border-[#059669]'
+                            : 'bg-white border-[#E5DFD3] hover:border-[#1D4ED8] hover:bg-[#EFF6FF]/35'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={`w-10 h-10 rounded-xl border-2 flex items-center justify-center font-black text-sm tabular-nums shrink-0 ${
+                                isCompleted
+                                  ? 'bg-[#059669] border-[#059669] text-white'
+                                  : 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] group-hover:bg-[#1D4ED8] group-hover:text-white group-hover:border-[#1D4ED8]'
+                              }`}
+                            >
+                              {isCompleted ? <CheckCircle2 className="w-5 h-5" /> : stationNumber}
+                            </span>
+                            <div>
+                              <span className="text-[11px] font-bold text-[#52605B] block">
+                                الدرس رقم {stationNumber} · {lesson.term}
+                              </span>
+                              <h3 className="font-serif text-base sm:text-lg font-black text-[#1A2421] group-hover:text-[#1D4ED8] leading-snug">
+                                {lesson.title}
+                              </h3>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-black/5">
+                          {isCompleted && completedRecord ? (
+                            <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-0.5" aria-label={`${completedRecord.stars} نجوم`}>
+                                {[1, 2, 3].map((starIdx) => (
+                                  <Star
+                                    key={starIdx}
+                                    className={`w-4 h-4 ${
+                                      starIdx <= completedRecord.stars
+                                        ? 'text-[#F59E0B] fill-[#F59E0B]'
+                                        : 'text-[#CBD5E1]'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                              <span className="text-[11px] font-black text-[#059669] tabular-nums">
+                                {completedRecord.bestAccuracy}%
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-xs font-semibold text-[#52605B]">
+                              اضغط لفتح الدرس والشرح
+                            </span>
+                          )}
+
+                          <span
+                            className={`min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                              !canUseGrade
+                                ? 'bg-[#FEF3C7] text-[#92400E]'
+                                : isCompleted
+                                  ? 'bg-[#ECFDF5] text-[#065F46] group-hover:bg-[#059669] group-hover:text-white'
+                                  : 'bg-[#1D4ED8] text-white group-hover:bg-[#1E40AF]'
                             }`}
                           >
-                            <div
-                              className={`h-full rounded-full transition-all duration-500 ${
-                                active ? 'bg-white' : theme.badgeBgClass
-                              }`}
-                              style={{ width: `${percent}%` }}
-                            />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 2. Clear 3-Terms Organization (الفصل الأول، الفصل الثاني، الفصل الثالث) */}
-                <div className="pt-3 border-t border-[#E5DFD3] space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#1A2421] flex items-center gap-1.5">
-                      <span>الفصول الدراسية لمادة {selectedSubject}:</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedTerm('ALL')}
-                      className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                        selectedTerm === 'ALL'
-                          ? 'bg-[#1D4ED8] text-white'
-                          : 'text-[#52605B] hover:text-[#1A2421]'
-                      }`}
-                    >
-                      عرض جميع الفصول ({subjectLessons.length})
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {OFFICIAL_TERMS.map((tName) => {
-                      const isSelected = selectedTerm === tName;
-                      const meta = TERM_METADATA[tName];
-                      const termData = subjectCanonicalTerms[tName];
-                      const tTotal = termData?.lessons.length || 0;
-                      const tCompleted = termData?.completedCount || 0;
-                      const tPercent = tTotal > 0 ? Math.round((tCompleted / tTotal) * 100) : 0;
-
-                      return (
-                        <button
-                          key={tName}
-                          type="button"
-                          onClick={() => setSelectedTerm(tName)}
-                          className={`p-3.5 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-2 cursor-pointer ${
-                            isSelected
-                              ? 'bg-gradient-to-br from-[#EFF6FF] via-white to-[#DBEAFE]/40 border-[#1D4ED8] shadow-sm ring-1 ring-[#1D4ED8]'
-                              : 'bg-white border-[#E5DFD3] hover:border-[#94A3B8] hover:bg-[#FAF8F5]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="text-lg" aria-hidden="true">
-                              {meta.icon}
-                            </span>
-                            <span className="text-[11px] font-black text-[#1D4ED8] tabular-nums">
-                              {tCompleted} / {tTotal} محطة ({tPercent}%)
-                            </span>
-                          </div>
-
-                          <div>
-                            <strong className="block text-xs sm:text-sm font-black text-[#1A2421]">
-                              {tName}
-                            </strong>
-                            <span className="text-[11px] text-[#52605B] block">
-                              {meta.season}
-                            </span>
-                          </div>
-
-                          {/* Term Progress Bar */}
-                          <div className="w-full h-1.5 bg-[#E2E8F0] rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-gradient-to-l from-[#059669] to-[#1D4ED8] rounded-full transition-all duration-500"
-                              style={{ width: `${tPercent}%` }}
-                            />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Adventure Stations Path */}
-          {!isLoadingLessons && !fetchError && displayedStations.length > 0 && (
-            <div className="relative pr-4 sm:pr-6 space-y-3">
-              {/* Vertical Quest Trail Rail */}
-              <div
-                aria-hidden="true"
-                className="absolute top-6 bottom-6 right-[27px] sm:right-[35px] w-0.5 bg-[#DBEAFE]"
-              />
-
-              {displayedStations.map((lesson, idx) => {
-                const completedRecord = questProgress.completedLessons[lesson.id];
-                const isCompleted = Boolean(completedRecord);
-                const stationNumber = lesson.lesson_order || idx + 1;
-                const isNextSpotlight =
-                  !isCompleted &&
-                  displayedStations
-                    .slice(0, idx)
-                    .every((prevLesson) => Boolean(questProgress.completedLessons[prevLesson.id]));
-
-                return (
-                  <div key={lesson.id} className="relative flex items-stretch gap-3 sm:gap-4">
-                    {/* Station Node Marker */}
-                    <div
-                      className={`relative z-10 w-10 h-10 sm:w-12 sm:h-12 rounded-2xl border-2 flex items-center justify-center font-black text-sm sm:text-base tabular-nums shrink-0 mt-2 transition-transform ${
-                        isCompleted
-                          ? 'bg-[#ECFDF5] border-[#059669] text-[#059669] shadow-xs'
-                          : isNextSpotlight
-                            ? `${activeSubjectTheme.activeButtonClass} shadow-sm`
-                            : 'bg-white border-[#CBD5E1] text-[#52605B]'
-                      }`}
-                    >
-                      {isCompleted ? <CheckCircle2 className="w-5 h-5" /> : stationNumber}
-                    </div>
-
-                    {/* Station Card */}
-                    <button
-                      type="button"
-                      onClick={() => handleOpenStation(lesson)}
-                      className={`flex-1 text-right rounded-2xl border p-4 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group cursor-pointer ${
-                        isCompleted
-                          ? 'bg-white border-[#059669]/35 hover:border-[#059669]'
-                          : isNextSpotlight
-                            ? `${activeSubjectTheme.pastelBgClass} ${activeSubjectTheme.borderClass} shadow-xs`
-                            : 'bg-white border-[#E5DFD3] hover:border-[#94A3B8] hover:bg-[#FAF8F5]'
-                      }`}
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="text-[11px] font-semibold text-[#52605B] flex flex-wrap items-center gap-1.5">
-                          <span>المحطة {stationNumber}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{lesson.term}</span>
-                          {isCompleted && completedRecord && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-[#059669] font-bold tabular-nums">
-                                أفضل نتيجة {completedRecord.bestAccuracy}%
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        <h3 className="font-serif text-base sm:text-lg font-bold text-[#1A2421] group-hover:text-[#1D4ED8] leading-snug">
-                          {lesson.title}
-                        </h3>
-                      </div>
-
-                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                        {isCompleted && completedRecord ? (
-                          <div className="flex items-center gap-0.5" aria-label={`${completedRecord.stars} نجوم`}>
-                            {[1, 2, 3].map((starIdx) => (
-                              <Star
-                                key={starIdx}
-                                className={`w-4 h-4 ${
-                                  starIdx <= completedRecord.stars
-                                    ? 'text-[#F59E0B] fill-[#F59E0B]'
-                                    : 'text-[#CBD5E1]'
-                                }`}
-                              />
-                            ))}
-                          </div>
-                        ) : null}
-
-                        <span
-                          className={`min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                            !canUseGrade
-                              ? 'bg-[#FEF3C7] text-[#92400E]'
-                              : isCompleted
-                                ? 'bg-[#ECFDF5] text-[#065F46] group-hover:bg-[#059669] group-hover:text-white'
-                                : 'bg-[#1D4ED8] text-white group-hover:bg-[#1E40AF]'
-                          }`}
-                        >
-                          {!canUseGrade ? (
-                            <>
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>مقفل</span>
-                            </>
-                          ) : (
-                            <>
-                              <Gamepad2 className="w-4 h-4" />
-                              <span>{isCompleted ? 'إعادة اللعب' : 'افتح البطاقة'}</span>
-                            </>
-                          )}
-                        </span>
-                      </div>
-                    </button>
-                  </div>
-                );
-              })}
-
-              {/* ============================================================= */}
-              {/* TERM EXAM SIMULATOR TRIGGER (15-Minute Official Term Exam)    */}
-              {/* ============================================================= */}
-              <div className="pt-4 pr-1 sm:pr-2">
-                <div className="bg-gradient-to-br from-[#EFF6FF] via-white to-[#F0FDF4] border-2 border-[#1D4ED8]/30 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1.5 max-w-lg">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-0.5 rounded-full bg-[#1D4ED8] text-white text-[11px] font-black">
-                          محاكي الامتحانات الفصلية ⏱️
-                        </span>
-                        {latestTermExam && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/50 text-[11px] font-bold tabular-nums">
-                            آخر نتيجة: {latestTermExam.score.toFixed(1)} / 10 🏆
+                            {!canUseGrade ? (
+                              <>
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>مقفل</span>
+                              </>
+                            ) : (
+                              <>
+                                <BookOpen className="w-3.5 h-3.5" />
+                                <span>{isCompleted ? 'مراجعة الدرس' : 'افتح الدرس'}</span>
+                              </>
+                            )}
                           </span>
-                        )}
-                      </div>
-                      <h3 className="font-serif text-lg sm:text-xl font-black text-[#1A2421]">
-                        اجتز اختبار {activeCanonicalTerm} التجريبي لمادة {selectedSubject} 📝
-                      </h3>
-                      <p className="text-xs text-[#52605B] leading-relaxed">
-                        اختبار شامل بمؤقت 15 دقيقة وتنقيط فوري من 10 نقاط مع تقرير مفصل بالأخطاء والتصحيح النموذجي خطوة بخطوة لمرافقة الأولياء والتلاميذ.
-                      </p>
-                    </div>
-
-                    <div className="shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onOpenExamSimulator) {
-                            onOpenExamSimulator(
-                              selectedSubject,
-                              activeCanonicalTerm,
-                              currentTermLessons
-                            );
-                          }
-                        }}
-                        className="w-full sm:w-auto min-h-[46px] px-6 py-2.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-black rounded-xl shadow-md inline-flex items-center justify-center gap-2 transition-transform hover:scale-[1.02] cursor-pointer"
-                      >
-                        <span>اجتز اختبار الفصل التجريبي 📝</span>
+                        </div>
                       </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Term Exam Simulator Card for Selected Term */}
+              <div className="pt-2">
+                <div className="bg-gradient-to-br from-[#EFF6FF] via-white to-[#F0FDF4] border-2 border-[#1D4ED8]/30 rounded-2xl p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 max-w-lg">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#1D4ED8] text-white text-[11px] font-black">
+                        محاكي الامتحانات الفصلية ⏱️
+                      </span>
+                      {latestTermExam && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/50 text-[11px] font-bold tabular-nums">
+                          آخر نتيجة: {latestTermExam.score.toFixed(1)} / 10 🏆
+                        </span>
+                      )}
                     </div>
+                    <h3 className="font-serif text-base sm:text-lg font-black text-[#1A2421]">
+                      اجتز اختبار {activeCanonicalTerm} التجريبي لمادة {selectedSubject} 📝
+                    </h3>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenExamSimulator) {
+                        onOpenExamSimulator(
+                          selectedSubject,
+                          activeCanonicalTerm,
+                          currentTermLessons
+                        );
+                      }
+                    }}
+                    className="w-full sm:w-auto min-h-[44px] px-5 py-2 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-black rounded-xl shadow-xs inline-flex items-center justify-center gap-2 transition-transform hover:scale-[1.02] cursor-pointer shrink-0"
+                  >
+                    <span>اجتز اختبار الفصل 📝</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -967,7 +1024,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* STATE 2: STAGE 1 — SURPRISE FLIP CARDS + VOICE + REAL SVG SCENE   */}
+      {/* الشاشة 4: صفحة الدرس المستقلة (محتوى الدرس + الأمثلة + الألعاب)   */}
       {/* ================================================================= */}
       {stage === 'secret_card' && activeLesson && secretCard && (
         <div className="bg-white border-2 border-[#DBEAFE] rounded-3xl p-5 sm:p-8 space-y-6 shadow-sm max-w-3xl mx-auto">
@@ -977,11 +1034,12 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
               onClick={() => {
                 playStudentGameAudio('click');
                 setStage('map');
+                setNavScreen('lessons');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className="min-h-[40px] px-3 py-1.5 bg-[#FAF8F5] hover:bg-[#F3EFE6] border border-[#D6CFC0] rounded-xl text-xs font-bold text-[#1A2421] inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-4 py-2 bg-[#FAF8F5] hover:bg-[#EFF6FF] border-2 border-[#CBD5E1] hover:border-[#1D4ED8] rounded-xl text-xs sm:text-sm font-black text-[#1A2421] hover:text-[#1D4ED8] inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
-              <ArrowRight className="w-4 h-4" />
-              <span>العودة إلى الخريطة</span>
+              <span>رجوع للدروس ⬅️</span>
             </button>
 
             <div className="flex items-center gap-3">
@@ -1019,16 +1077,162 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
             </button>
           </div>
 
+          {/* ============================================================= */}
+          {/* OFFICIAL LESSON CONTENT BOX: "ملخص الدرس والعناصر الأساسية"    */}
+          {/* ============================================================= */}
+          <div className="bg-gradient-to-br from-[#F0FDF4] via-white to-[#EFF6FF]/60 border-2 border-[#059669]/40 rounded-3xl p-5 sm:p-7 space-y-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D1FAE5] pb-4">
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#ECFDF5] border border-[#34D399] text-[#059669] flex items-center justify-center shrink-0">
+                  <BookOpen className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-xs font-black text-[#047857] block">
+                    المحتوى الرسمي للدرس ({activeLesson.subject} · {activeLesson.term})
+                  </span>
+                  <h2 className="font-serif text-xl sm:text-2xl font-black text-[#1A2421] leading-snug">
+                    ملخص الدرس والعناصر الأساسية: {activeLesson.title}
+                  </h2>
+                </div>
+              </div>
+
+              {/* Font Size Switcher for Comfortable Reading */}
+              <div className="inline-flex items-center bg-white border border-[#D6CFC0] rounded-xl p-0.5 text-xs font-bold text-[#52605B] shrink-0">
+                <span className="px-2 text-[11px]">حجم الخط:</span>
+                <button
+                  type="button"
+                  onClick={() => setLessonFontSize('normal')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer ${
+                    lessonFontSize === 'normal' ? 'bg-[#059669] text-white' : 'hover:text-[#1A2421]'
+                  }`}
+                >
+                  عادي
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLessonFontSize('large')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer ${
+                    lessonFontSize === 'large' ? 'bg-[#059669] text-white' : 'hover:text-[#1A2421]'
+                  }`}
+                >
+                  كبير
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLessonFontSize('xlarge')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer ${
+                    lessonFontSize === 'xlarge' ? 'bg-[#059669] text-white' : 'hover:text-[#1A2421]'
+                  }`}
+                >
+                  أكبر
+                </button>
+              </div>
+            </div>
+
+            {/* Structured & Formatted Real `official_texts.content` Display */}
+            {parsedContentBlocks.length > 0 ? (
+              <div className="space-y-3.5">
+                {parsedContentBlocks.map((blk, bIdx) => {
+                  if (blk.kind === 'labeled' && blk.label) {
+                    return (
+                      <div
+                        key={blk.id}
+                        className="bg-white border-2 border-[#A7F3D0]/80 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-lg bg-[#059669] text-white text-xs font-black flex items-center justify-center shrink-0 tabular-nums">
+                            {bIdx + 1}
+                          </span>
+                          <h3 className="font-serif text-base sm:text-lg font-black text-[#065F46]">
+                            {blk.label}
+                          </h3>
+                        </div>
+                        <p
+                          dir="auto"
+                          className={`font-serif text-[#1A2421] font-medium whitespace-pre-line ${contentTextClass}`}
+                        >
+                          {blk.text}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  if (blk.kind === 'numbered' || blk.kind === 'bullet') {
+                    return (
+                      <div
+                        key={blk.id}
+                        className="bg-white border border-[#DBEAFE] rounded-2xl p-4 sm:p-5 flex items-start gap-3 shadow-2xs"
+                      >
+                        <span className="w-7 h-7 rounded-xl bg-[#EFF6FF] border border-[#93C5FD] text-[#1D4ED8] text-xs font-black flex items-center justify-center shrink-0 mt-1 tabular-nums">
+                          {blk.kind === 'numbered' ? blk.label : '✦'}
+                        </span>
+                        <p
+                          dir="auto"
+                          className={`font-serif text-[#1A2421] font-medium flex-1 whitespace-pre-line ${contentTextClass}`}
+                        >
+                          {blk.text}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={blk.id}
+                      className="bg-white border border-[#E5DFD3] rounded-2xl p-4 sm:p-6 shadow-2xs"
+                    >
+                      <p
+                        dir="auto"
+                        className={`font-serif text-[#1A2421] font-medium whitespace-pre-line ${contentTextClass}`}
+                      >
+                        {blk.text}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="bg-white border border-[#E5DFD3] rounded-2xl p-5 text-center text-sm sm:text-base text-[#52605B]">
+                {activeLesson.content?.trim() ? (
+                  <p
+                    dir="auto"
+                    className={`font-serif text-[#1A2421] whitespace-pre-line text-right ${contentTextClass}`}
+                  >
+                    {activeLesson.content}
+                  </p>
+                ) : (
+                  <span>لا يوجد نص تفصيلي مسجل في عمود المحتوى لهذا الدرس بعد.</span>
+                )}
+              </div>
+            )}
+
+            {/* Golden Rule Extracted Directly From Lesson Content */}
+            {explanationData?.goldenRule && (
+              <div className="bg-gradient-to-r from-[#FEF3C7]/90 via-[#FFFBEB] to-[#FEF9C3]/80 border-2 border-[#F59E0B] rounded-2xl p-4 sm:p-5 shadow-xs space-y-1.5">
+                <div className="flex items-center gap-2 font-black text-xs sm:text-sm text-[#92400E]">
+                  <span className="text-lg leading-none">📜</span>
+                  <span>القاعدة والخلاصة الأساسية من الدرس</span>
+                </div>
+                <p
+                  dir="auto"
+                  className="font-serif text-base sm:text-xl font-bold text-[#78350F] leading-relaxed whitespace-pre-line"
+                >
+                  {explanationData.goldenRule}
+                </p>
+              </div>
+            )}
+          </div>
+
           {/* Mini-Game Stage 1: Surprise Flip Cards */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="text-xs font-bold text-[#B45309] block">
-                  المرحلة الأولى — المس البطاقات لتكتشف أسرار الدرس
+                  المرحلة الأولى — المس البطاقات لتثبيت أفكار الدرس
                 </span>
-                <h2 className="font-serif text-xl sm:text-2xl font-black text-[#1A2421]">
-                  {activeLesson.title}
-                </h2>
+                <h3 className="font-serif text-lg sm:text-xl font-black text-[#1A2421]">
+                  بطاقات التثبيت السريعة
+                </h3>
               </div>
               <span className="text-xs font-bold text-[#059669] tabular-nums">
                 مكتشفة: {flippedSurpriseIds.length} / {surpriseCards.length}
@@ -1064,7 +1268,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                           </span>
                           <span className="text-[#059669]">تم الكشف ✓</span>
                         </div>
-                        <p className="text-xs sm:text-sm font-bold text-[#1A2421] leading-relaxed my-auto">
+                        <p dir="auto" className="text-xs sm:text-sm font-bold text-[#1A2421] leading-relaxed my-auto">
                           {sCard.fact}
                         </p>
                       </div>
@@ -1076,68 +1280,46 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
 
             <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-xl p-3 text-xs sm:text-sm font-bold text-[#92400E] flex items-start gap-2">
               <Star className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
-              <span className="leading-relaxed">{secretCard.goldenTip}</span>
+              <span dir="auto" className="leading-relaxed">{secretCard.goldenTip}</span>
             </div>
           </div>
 
           {/* ============================================================= */}
-          {/* Section: "الشرح المبسط والأمثلة المحلولة 💡"                     */}
+          {/* Section: "تطبيقات وأمثلة محلولة من صميم الدرس 💡"               */}
           {/* ============================================================= */}
-          <div className="bg-gradient-to-b from-[#FFFDF9] via-white to-[#F8FAFC] border-2 border-[#F59E0B]/40 rounded-3xl p-5 sm:p-7 space-y-6 shadow-sm">
+          <div className="bg-gradient-to-b from-[#FFFDF9] via-white to-[#F8FAFC] border-2 border-[#3B82F6]/30 rounded-3xl p-5 sm:p-7 space-y-5 shadow-sm">
             {/* Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#D97706] flex items-center justify-center shrink-0">
+                <div className="w-11 h-11 rounded-2xl bg-[#EFF6FF] border border-[#93C5FD] text-[#1D4ED8] flex items-center justify-center shrink-0">
                   <Lightbulb className="w-6 h-6" />
                 </div>
                 <div>
                   <h3 className="font-serif text-lg sm:text-xl font-black text-[#1A2421]">
-                    الشرح المبسط والأمثلة المحلولة 💡
+                    أمثلة وتطبيقات من صميم الدرس 💡
                   </h3>
                   <p className="text-xs text-[#52605B]">
-                    طالع القاعدة الذهبية وخطوات التفكير والحل قبل خوض التحدي
+                    عناصر مستخلصة من محتوى الدرس مع إمكانية توليد أمثلة تدريبية محلولة بالذكاء الاصطناعي من موضوع الدرس مباشرة
                   </p>
                 </div>
               </div>
 
-              <span className="text-xs font-bold text-[#B45309] bg-[#FEF3C7] border border-[#F59E0B]/30 px-3 py-1 rounded-xl">
-                درس: {activeLesson.title}
+              <span className="text-xs font-bold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 rounded-xl">
+                {((explanationData?.examples.length || 0) + extraExamples.length)} عناصر وأمثلة
               </span>
             </div>
 
-            {/* 1. القاعدة الذهبية (The Golden Rule) */}
-            {explanationData?.goldenRule && (
-              <div className="bg-gradient-to-r from-[#FEF3C7]/90 via-[#FFFBEB] to-[#FEF9C3]/80 border-2 border-[#F59E0B] rounded-2xl p-4 sm:p-5 shadow-xs space-y-2">
-                <div className="flex items-center gap-2 font-black text-xs sm:text-sm text-[#92400E]">
-                  <span className="text-lg leading-none">📜</span>
-                  <span>القاعدة الذهبية للدرس (احفظها بذكاء)</span>
-                </div>
-                <p
-                  dir="auto"
-                  className="font-serif text-base sm:text-lg font-bold text-[#78350F] leading-relaxed whitespace-pre-line"
-                >
-                  {explanationData.goldenRule}
-                </p>
-              </div>
-            )}
-
-            {/* 2. أمثلة تطبيقية محلولة خطوة بخطوة */}
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm sm:text-base font-black text-[#1E3A8A] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#059669]" />
-                  <span>أمثلة تطبيقية محلولة خطوة بخطوة</span>
-                </h4>
-                <span className="text-xs text-[#52605B] font-semibold tabular-nums">
-                  {((explanationData?.examples.length || 0) + extraExamples.length)} أمثلة متوفرة
-                </span>
-              </div>
-
+            {/* Content-Grounded Items + AI-Generated Worked Examples */}
+            {[...(explanationData?.examples || []), ...extraExamples].length > 0 ? (
               <div className="grid grid-cols-1 gap-4">
                 {[...(explanationData?.examples || []), ...extraExamples].map((ex, exIdx) => (
                   <div
                     key={ex.id || exIdx}
-                    className="bg-white border-2 border-[#BFDBFE]/80 hover:border-[#3B82F6] rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs transition-colors"
+                    className={`bg-white border-2 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs transition-colors ${
+                      ex.isAiGenerated
+                        ? 'border-[#3B82F6]/80 hover:border-[#1D4ED8]'
+                        : 'border-[#BFDBFE]/80 hover:border-[#3B82F6]'
+                    }`}
                   >
                     {/* Card Top: Title & Badge */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1164,10 +1346,10 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                       />
                     )}
 
-                    {/* Step 1: Question */}
+                    {/* Step 1: Question / Prompt */}
                     <div className="bg-[#EFF6FF]/70 border border-[#BFDBFE] rounded-xl p-3 space-y-1">
                       <span className="text-xs font-black text-[#1D4ED8] flex items-center gap-1">
-                        <span>❓ السؤال المطروح:</span>
+                        <span>{ex.isAiGenerated ? '❓ السؤال التطبيقي:' : '📌 محور التطبيق:'}</span>
                       </span>
                       <p dir="auto" className="font-serif text-sm sm:text-base font-bold text-[#1E3A8A] leading-relaxed">
                         {ex.question}
@@ -1177,18 +1359,18 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                     {/* Step 2: Thought Process */}
                     <div className="bg-[#FAF8F5] border border-[#D6CFC0] rounded-xl p-3 space-y-1">
                       <span className="text-xs font-black text-[#B45309] flex items-center gap-1">
-                        <span>🧠 طريقة التفكير خطوة بخطوة:</span>
+                        <span>{ex.isAiGenerated ? '🧠 خطوات التفكير والحل:' : '🔍 السياق في الدرس:'}</span>
                       </span>
                       <p dir="auto" className="text-xs sm:text-sm text-[#451A03] leading-relaxed whitespace-pre-line font-medium">
                         {ex.thoughtProcess}
                       </p>
                     </div>
 
-                    {/* Step 3: Final Solution */}
+                    {/* Step 3: Final Solution / Exact Content */}
                     <div className="bg-[#ECFDF5] border border-[#059669]/40 rounded-xl p-3.5 space-y-1">
                       <span className="text-xs font-black text-[#065F46] flex items-center gap-1">
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
-                        <span>✅ الحل النهائي النموذجي:</span>
+                        <span>{ex.isAiGenerated ? '✅ الحل النموذجي:' : '📖 المعلومة الأساسية:'}</span>
                       </span>
                       <p dir="auto" className="font-serif text-sm sm:text-base font-bold text-[#065F46] leading-relaxed whitespace-pre-line">
                         {ex.finalAnswer}
@@ -1197,9 +1379,22 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                   </div>
                 ))}
               </div>
-            </div>
+            ) : (
+              <div className="bg-[#FAF8F5] border border-[#E5DFD3] rounded-2xl p-4 text-xs sm:text-sm text-[#52605B] text-center">
+                اضغط على زر «مثال إضافي للتدريب بالذكاء الاصطناعي 🔄» بالأسفل لتوليد مثال تطبيقي محلول خطوة بخطوة من صميم هذا الدرس.
+              </div>
+            )}
 
-            {/* 3. Action Buttons Area: "مثال إضافي للتدريب 🔄" + "انتقل للألعاب والتحديات 🎮" */}
+            {extraExampleError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-[#FEF2F2] border border-[#DC2626]/30 text-xs sm:text-sm text-[#991B1B]"
+              >
+                {extraExampleError}
+              </div>
+            )}
+
+            {/* Action Buttons Area */}
             <div className="pt-2 border-t border-[#E5DFD3] flex flex-col sm:flex-row items-center justify-between gap-3">
               <button
                 type="button"
@@ -1210,12 +1405,12 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                 {isGeneratingExtraExample ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>جارٍ إعداد مثال جديد...</span>
+                    <span>جارٍ توليد مثال من صميم الدرس...</span>
                   </>
                 ) : (
                   <>
                     <RefreshCw className="w-4 h-4" />
-                    <span>مثال إضافي للتدريب 🔄</span>
+                    <span>مثال إضافي للتدريب بالذكاء الاصطناعي 🔄</span>
                   </>
                 )}
               </button>
@@ -1238,34 +1433,6 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
             onUnlockGrade={onUnlockGrade}
             onFetchAiVisual={onFetchLessonInteractive}
           />
-
-          {/* Expandable Full Official Lesson Text */}
-          <div className="border border-[#E5DFD3] rounded-2xl overflow-hidden">
-            <div className="w-full min-h-[46px] px-4 py-2 bg-[#FAF8F5] flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setShowFullLessonText((prev) => !prev)}
-                className="flex-1 text-right text-xs sm:text-sm font-bold text-[#1A2421] inline-flex items-center gap-2 cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                <span>قراءة النص الرسمي الكامل للدرس</span>
-                {showFullLessonText ? (
-                  <ChevronUp className="w-4 h-4 text-[#52605B]" />
-                ) : (
-                  <ChevronDown className="w-4 h-4 text-[#52605B]" />
-                )}
-              </button>
-            </div>
-
-            {showFullLessonText && (
-              <div
-                dir="auto"
-                className="p-4 sm:p-5 bg-white font-serif text-sm sm:text-base text-[#1A2421] leading-[2] whitespace-pre-line border-t border-[#E5DFD3]"
-              >
-                {activeLesson.content}
-              </div>
-            )}
-          </div>
 
           {/* Mini-Game Stage Progression Footer */}
           <div className="pt-2 flex flex-col gap-3">
@@ -1895,11 +2062,13 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
               onClick={() => {
                 playStudentGameAudio('click');
                 setStage('map');
+                setNavScreen('lessons');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               className="min-h-[46px] px-6 py-2.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-bold rounded-xl inline-flex items-center gap-2 shadow-xs cursor-pointer"
             >
               <Award className="w-4 h-4" />
-              <span>متابعة المغامرة</span>
+              <span>رجوع للدروس ⬅️</span>
             </button>
             <button
               type="button"

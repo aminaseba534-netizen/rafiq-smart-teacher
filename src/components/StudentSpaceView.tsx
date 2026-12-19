@@ -383,7 +383,8 @@ interface StudentSpaceViewProps {
   ) => Promise<InteractiveLessonVisualData | null>;
   onGenerateWorkedExample?: (
     lesson: OfficialLessonText,
-    exampleIndex: number
+    exampleIndex: number,
+    previousQuestions?: string[]
   ) => Promise<LessonWorkedExample | null>;
   onFetchReadingStory?: (
     category: ReadingCategoryKey,
@@ -1434,8 +1435,8 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           onFetchLessonInteractive={async (lesson) =>
             onGenerateLessonInteractive ? onGenerateLessonInteractive(lesson) : null
           }
-          onFetchWorkedExample={async (lesson, idx) =>
-            onGenerateWorkedExample ? onGenerateWorkedExample(lesson, idx) : null
+          onFetchWorkedExample={async (lesson, idx, prevQuestions) =>
+            onGenerateWorkedExample ? onGenerateWorkedExample(lesson, idx, prevQuestions) : null
           }
           studentName={studentName}
           onOpenExamSimulator={(examSub, examTrm, examLsns) =>

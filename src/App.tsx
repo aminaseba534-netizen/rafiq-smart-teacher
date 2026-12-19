@@ -2662,7 +2662,8 @@ function MainApp() {
 
   const handleGenerateStudentWorkedExample = async (
     lesson: OfficialLessonText,
-    exampleIndex: number
+    exampleIndex: number,
+    previousQuestions?: string[]
   ): Promise<LessonWorkedExample | null> => {
     const gradeId = levelCodeToGradeId(lesson.level) || selectedGrade.id;
     const gradeStudentLicense = getStudentLicenseForGrade(gradeId);
@@ -2692,6 +2693,7 @@ function MainApp() {
           title: lesson.title,
           content: lesson.content,
           exampleIndex,
+          previousQuestions: Array.isArray(previousQuestions) ? previousQuestions : [],
           deviceId: teacherState.deviceId,
           trialUsed: Boolean(teacherState.studentTrialUsed),
           proLicenseCode: gradeStudentLicense ? gradeStudentLicense.code : '',

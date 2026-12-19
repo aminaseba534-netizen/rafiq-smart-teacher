@@ -5196,41 +5196,62 @@ ${languageGuidanceText}`;
       const title = String(body.title ?? '').trim().slice(0, 220);
       const content = String(body.content ?? '').trim().slice(0, 4500);
       const count = Number(body.exampleIndex) || 1;
+      const previousQuestions = Array.isArray(body.previousQuestions)
+        ? body.previousQuestions
+            .map((q) => String(q || '').trim())
+            .filter(Boolean)
+            .slice(-6)
+        : [];
 
-      if (!title || !content) {
+      if (!title && !content) {
         return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
       }
 
       const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي والمتوسط';
+      const foreignLang = detectForeignSubjectLanguage(subject);
       const isSci =
         subject.includes('رياضيات') ||
         subject.includes('علوم') ||
         subject.includes('فيزياء') ||
         subject.includes('طبيعة') ||
-        subject.includes('علمي');
+        subject.includes('علمي') ||
+        subject.includes('تكنولوج');
+
+      const langDirective =
+        foreignLang === 'fr'
+          ? 'صُغ نص المثال التطبيقي (question والخطوات والحل النهائي) باللغة الفرنسية المبسطة المناسبة لمستوى التلميذ مع شرح مختصر جداً بالعربية عند الحاجة لتوضيح طريقة التفكير.'
+          : foreignLang === 'en'
+            ? 'صُغ نص المثال التطبيقي (question والخطوات والحل النهائي) باللغة الإنجليزية المبسطة المناسبة لمستوى التلميذ مع شرح مختصر جداً بالعربية عند الحاجة لتوضيح طريقة التفكير.'
+            : 'التزم باللغة العربية السليمة والواضحة والمشكولة تشكيلاً مفهوماً على الكلمات المفتاحية داخل السؤال وطريقة التفكير والحل النهائي.';
+
+      const avoidBlock =
+        previousQuestions.length > 0
+          ? `\n- أمثلة تم عرضها مسبقاً (ممنوع تكرارها أو إعادة صياغة نفس الفكرة، ابتكر مثالاً جديداً ومختلفاً من صميم الدرس):\n${previousQuestions.map((q, idx) => `  ${idx + 1}. ${q}`).join('\n')}`
+          : '';
 
       const prompt = `أنت معلم جزائري متميز لمناهج الجيل الثاني (${resolvedLevel}).
-صمّم مثالاً تطبيقياً محلولاً خطوة بخطوة لدرس:
+المطلوب تصميم مثال تطبيقي حقيقي ومحلول خطوة بخطوة نابع 100% من صميم هذا الدرس الرسمي (من جدول official_texts):
 - المادة: ${subject}
-- عنوان الدرس: ${title}
-- محتوى الدرس:
+- عنوان الدرس (title): ${title}
+- محتوى الدرس الرسمي (content):
 """
-${content}
-"""
+${content || title}
+"""${avoidBlock}
 
-المطلوب:
-1. title: عنوان مشوّق للمثال (مثلاً: مثال تدريبي ${count + 1}: ...).
-2. badge: شارة لطيفة (مثلاً: "تدريب إضافي ⭐").
-3. question: سؤال أو وضعية تطبيقية من صميم الدرس، مكتوب بلغة عربية سليمة ومشكولة تشكيلاً كاملاً بالحركات الإعرابية.
-4. thoughtProcess: طريقة التفكير خطوة بخطوة بأسلوب مبسط جداً يُعلّم التلميذ كيف يحل بمفرده.
-5. finalAnswer: الحل النهائي النموذجي والمنظم مع إبراز النتيجة والتبرير.
+شروط إلزامية صارمة:
+1. ممنوع منعاً باتاً كتابة نصوص عامة أو مكررة أو قوالب جاهزة مثل: "ضبط الكلمة بالشكل التام"، أو "حسب المعطيات المقدمة"، أو "نطبق القاعدة خطوة بخطوة"، أو "النتيجة صحيحة ومحققة" دون ذكر القيم أو الكلمات الفعلية!
+2. يجب أن يحتوي (question) على وضعية أو جملة أو مسألة أو سؤال محدد جداً مأخوذ من صلب موضوع «${title}» والمفاهيم/الأرقام/الوقائع المذكورة في (content) أعلاه.
+3. يجب أن تشرح (thoughtProcess) خطوات التفكير والبرهان باستخدام المعطيات والكلمات أو الأعداد الحقيقية الموجودة في السؤال خطوة بخطوة.
+4. يجب أن يعطي (finalAnswer) الإجابة النهائية المحددة والدقيقة والمباشرة للسؤال المطروح بعبارات واضحة ومقنعة.
+5. title: عنوان معبر ومحدد للمثال (مثال تطبيقي رقم ${count + 1}: ... يعكس موضوع الدرس).
+6. badge: شارة قصيرة مناسبة لنوع المثال (مثل: "تطبيق من صميم الدرس ⭐").
 ${
   isSci
-    ? '6. svgIllustration: كود SVG نظيف وبسيط يوضح المسألة (مثل كسر أو شكل هندسي أو دارة أو نبتة) داخل <svg viewBox="0 0 240 160" xmlns="http://www.w3.org/2000/svg">...</svg> بألوان متناسقة، وبدون أي نصوص طويلة متزاحمة وبدون script.'
+    ? '7. svgIllustration: كود SVG نظيف وبسيط يوضح معطيات هذا المثال بالذات بأرقام أو أشكال واضحة داخل <svg viewBox="0 0 240 160" xmlns="http://www.w3.org/2000/svg">...</svg> بألوان متناسقة، وبدون أي script.'
     : ''
 }
 
-التزم بالتشكيل الكامل (الحركات الإعرابية) على نصوص السؤال وطريقة التفكير والحل النهائي.`;
+${langDirective}`;
 
       const parsed = await generateStructuredInteraction<{
         title?: string;
@@ -5242,7 +5263,7 @@ ${
       }>({
         input: prompt,
         systemInstruction:
-          'أنت معلم خبير يصيغ أمثلة تعليمية محلولة خطوة بخطوة ومشروحة ببساطة ومشكولة بالحركات لتلاميذ الابتدائي والمتوسط. أرجع JSON فقط مطابقاً للمخطط.',
+          'أنت معلم خبير تصيغ أمثلة تطبيقية حقيقية ومحددة 100% من موضوع الدرس ومحتواه، ومحلولة بدقة خطوة بخطوة. تمنع القوالب العامة والمكررة منعاً باتاً. أرجع JSON فقط مطابقاً للمخطط.',
         schema: {
           type: 'object',
           properties: {
@@ -5257,14 +5278,25 @@ ${
         },
       });
 
+      const cleanQuestion = sanitizeStudentQuestionText(parsed?.question || '');
+      const cleanThought = sanitizeStudentQuestionText(parsed?.thoughtProcess || '');
+      const cleanFinal = sanitizeStudentQuestionText(parsed?.finalAnswer || '');
+
+      if (!cleanQuestion || !cleanThought || !cleanFinal) {
+        return res.status(500).json({
+          error: 'GENERATION_FAILED',
+          message: 'تعذر توليد مثال تطبيقي مرتبط بالدرس، يرجى المحاولة مرة أخرى.',
+        });
+      }
+
       return res.json({
         data: {
           id: `${body.lessonId || title}_ai_${Date.now()}`,
-          title: sanitizeStudentQuestionText(parsed?.title || `مثال تدريبي إضافي (${count + 1})`),
-          badge: sanitizeStudentQuestionText(parsed?.badge || 'تدريب إضافي ⭐'),
-          question: sanitizeStudentQuestionText(parsed?.question || `سؤال تدريبي في ${title}`),
-          thoughtProcess: sanitizeStudentQuestionText(parsed?.thoughtProcess || 'نطبق القاعدة خطوة بخطوة.'),
-          finalAnswer: sanitizeStudentQuestionText(parsed?.finalAnswer || 'النتيجة صحيحة ومحققة.'),
+          title: sanitizeStudentQuestionText(parsed?.title || `مثال تطبيقي (${count + 1}): ${title}`),
+          badge: sanitizeStudentQuestionText(parsed?.badge || 'من صميم الدرس ⭐'),
+          question: cleanQuestion,
+          thoughtProcess: cleanThought,
+          finalAnswer: cleanFinal,
           svgIllustration: parsed?.svgIllustration ? String(parsed.svgIllustration).trim() : undefined,
           isAiGenerated: true,
         },
