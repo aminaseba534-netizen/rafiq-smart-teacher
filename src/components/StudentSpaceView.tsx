@@ -65,7 +65,7 @@ import type {
   StudyPlanPeriod,
 } from '../types';
 import { SvgDiagramFrame } from './SvgDiagramFrame';
-import { StudentQuestMode } from './StudentQuestMode';
+import { StudentQuestMode, type StudentQuestStep } from './StudentQuestMode';
 import { DigitalCertificateModal } from './DigitalCertificateModal';
 import { ParentDashboardView } from './ParentDashboardView';
 import { ReadingLibraryView } from './ReadingLibraryView';
@@ -396,6 +396,7 @@ interface StudentSpaceViewProps {
     level: string,
     seed: number
   ) => Promise<ReadingStoryItem | null>;
+  onDrillDownChange?: (isDrillDown: boolean) => void;
 }
 
 const QUEST_LEVELS: Array<{
@@ -459,8 +460,10 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   onGenerateWorkedExample,
   onGenerateSimpleExplanation,
   onFetchReadingStory,
+  onDrillDownChange,
 }) => {
   const [activeTab, setActiveTab] = useState<StudentToolTab>('quest');
+  const [questStep, setQuestStep] = useState<StudentQuestStep>('subjects');
   const [questProgress, setQuestProgress] = useState<StudentQuestProgressState>(() =>
     loadStudentQuestProgress()
   );
@@ -468,6 +471,30 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   const availableSubjects = getSubjectsForGrade(selectedGrade.id);
   const [subject, setSubject] = useState<string>(availableSubjects[0]);
   const [localError, setLocalError] = useState('');
+
+  const isStrictQuestDrillDown = activeTab === 'quest' && questStep !== 'subjects';
+
+  useEffect(() => {
+    setQuestStep('subjects');
+  }, [selectedGrade.id]);
+
+  useEffect(() => {
+    if (activeTab !== 'quest' && questStep !== 'subjects') {
+      setQuestStep('subjects');
+    }
+  }, [activeTab, questStep]);
+
+  useEffect(() => {
+    onDrillDownChange?.(isStrictQuestDrillDown);
+  }, [isStrictQuestDrillDown, onDrillDownChange]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    if (typeof document !== 'undefined') {
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
+  }, [questStep, activeTab]);
 
   const activeQuestLevelObj =
     QUEST_LEVELS.find((lvl) => lvl.gradeId === selectedGrade.id) ||
@@ -1037,8 +1064,10 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
         : 'bg-[#FFF7ED] hover:bg-[#FFEDD5] border-[#EA580C]/45 text-[#9A3412]';
 
   return (
-    <div className="space-y-5">
-      {/* Interactive Hero Top Bar (الشريط العلوي التفاعلي) */}
+    <div className="space-y-4">
+      {/* Interactive Hero Top Bar (الشريط العلوي التفاعلي + شريط اختيار الطور والمستوى) */}
+      {/* Strictly hidden from DOM whenever the student advances past 'subjects' into 'terms' | 'lessons' | 'lesson_detail' */}
+      {!isStrictQuestDrillDown && (
       <div className="no-print bg-white border border-[#DBEAFE] rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
@@ -1412,6 +1441,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {localError && (
         <div
@@ -1449,6 +1479,8 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
             onGenerateSimpleExplanation ? onGenerateSimpleExplanation(lesson, seed) : null
           }
           studentName={studentName}
+          controlledStep={questStep}
+          onStepChange={setQuestStep}
           onOpenExamSimulator={(examSub, examTrm, examLsns) =>
             handleLaunchExamSimulator(examSub, examTrm, examLsns)
           }

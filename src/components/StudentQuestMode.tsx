@@ -63,16 +63,15 @@ import {
   getLatestExamForSubjectAndTerm,
 } from '../utils/termExamSimulator';
 
+export type StudentQuestStep = 'subjects' | 'terms' | 'lessons' | 'lesson_detail';
+
 type QuestViewStage =
-  | 'map'
   | 'secret_card'
   | 'matching'
   | 'flashcards'
   | 'playing'
   | 'victory'
   | 'game_over';
-
-type QuestNavScreen = 'subjects' | 'terms' | 'lessons';
 
 const TERM_CARD_STYLES: Record<
   CanonicalTermName,
@@ -128,6 +127,8 @@ interface StudentQuestModeProps {
     variationSeed?: number
   ) => Promise<SimpleLessonExplanation | null>;
   studentName?: string;
+  controlledStep?: StudentQuestStep;
+  onStepChange?: (nextStep: StudentQuestStep) => void;
   onOpenExamSimulator?: (
     subject: string,
     term: CanonicalTermName | string,
@@ -142,6 +143,8 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   onUnlockGrade,
   questProgress,
   studentName,
+  controlledStep,
+  onStepChange,
   onCompleteLessonQuest,
   onFetchAiChallenge,
   onFetchAiFlashcards,
@@ -156,8 +159,14 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   const [selectedTerm, setSelectedTerm] = useState<CanonicalTermName | 'ALL'>('الفصل الأول');
 
-  const [stage, setStage] = useState<QuestViewStage>('map');
-  const [navScreen, setNavScreen] = useState<QuestNavScreen>('subjects');
+  const [internalStep, setInternalStep] = useState<StudentQuestStep>('subjects');
+  const step: StudentQuestStep = controlledStep ?? internalStep;
+  const setStep = (next: StudentQuestStep) => {
+    setInternalStep(next);
+    onStepChange?.(next);
+  };
+
+  const [stage, setStage] = useState<QuestViewStage>('secret_card');
   const [activeLesson, setActiveLesson] = useState<OfficialLessonText | null>(null);
   const [lessonFontSize, setLessonFontSize] = useState<'normal' | 'large' | 'xlarge'>('large');
 
@@ -346,8 +355,8 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   };
 
   useEffect(() => {
-    setStage('map');
-    setNavScreen('subjects');
+    setStep('subjects');
+    setStage('secret_card');
     setActiveLesson(null);
     setSelectedSubject('');
     setSelectedTerm('الفصل الأول');
@@ -370,12 +379,12 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   useEffect(() => {
     if (subjectSummaries.length === 0) {
       setSelectedSubject('');
-      setNavScreen('subjects');
+      setStep('subjects');
       return;
     }
     if (selectedSubject && !subjectSummaries.some((s) => s.subject === selectedSubject)) {
       setSelectedSubject('');
-      setNavScreen('subjects');
+      setStep('subjects');
     }
   }, [subjectSummaries, selectedSubject]);
 
@@ -407,12 +416,12 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   }, [subjectLessons, questProgress.completedLessons]);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     if (typeof document !== 'undefined') {
       document.documentElement.scrollTop = 0;
       document.body.scrollTop = 0;
     }
-  }, [navScreen, stage]);
+  }, [step, stage]);
 
   const displayedStations = useMemo(() => {
     if (selectedTerm === 'ALL') return subjectLessons;
@@ -446,7 +455,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
     setMatchCombo(0);
     setBestCombo(0);
     setStage('secret_card');
-    window.scrollTo(0, 0);
+    setStep('lesson_detail');
   };
 
   const handleToggleSurpriseCard = (cardId: string) => {
@@ -688,9 +697,9 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
         : 'text-sm sm:text-base leading-[1.95]';
 
   return (
-    <div className="space-y-5" data-grade-id={activeGradeId}>
-      {/* Locked Level Banner inside Quest Mode */}
-      {!canUseGrade && (
+    <div className="space-y-4" data-grade-id={activeGradeId}>
+      {/* Locked Level Banner (shown on step 1 only so back buttons stay at top of subsequent steps) */}
+      {step === 'subjects' && !canUseGrade && (
         <div className="bg-[#FEF3C7] border border-[#F59E0B]/50 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs sm:text-sm font-bold text-[#92400E]">
             <Lock className="w-5 h-5 shrink-0 text-[#D97706]" />
@@ -709,10 +718,10 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* 3 INDEPENDENT DRILL-DOWN NAVIGATION SCREENS (Subjects -> Terms -> Lessons) */}
+      {/* STEP 1 / 2 / 3 STRICT CONDITIONAL VIEWS ('subjects' | 'terms' | 'lessons') */}
       {/* ================================================================= */}
-      {stage === 'map' && (
-        <div className="space-y-5">
+      {step !== 'lesson_detail' && (
+        <div className="space-y-4">
           {isLoadingLessons ? (
             <div className="bg-white border border-[#DBEAFE] rounded-2xl py-14 flex flex-col items-center justify-center gap-2 text-[#1D4ED8] shadow-xs">
               <Loader2 className="w-7 h-7 animate-spin" />
@@ -736,7 +745,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
             <div className="p-6 text-center text-xs sm:text-sm text-[#52605B] bg-white rounded-2xl border border-[#E5DFD3]">
               لا توجد دروس مسجلة لهذا المستوى حالياً.
             </div>
-          ) : navScreen === 'subjects' ? (
+          ) : step === 'subjects' ? (
             /* ------------------------------------------------------------- */
             /* الشاشة 1: اختيار المادة (بطاقات المواد فقط)                   */
             /* ------------------------------------------------------------- */
@@ -786,8 +795,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                       onClick={() => {
                         playStudentGameAudio('click');
                         setSelectedSubject(sub.subject);
-                        setNavScreen('terms');
-                        window.scrollTo(0, 0);
+                        setStep('terms');
                       }}
                       className={`p-4 sm:p-5 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-3.5 cursor-pointer shadow-xs hover:shadow-md hover:scale-[1.01] ${theme.pastelBgClass} ${theme.borderClass}`}
                     >
@@ -826,7 +834,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                 })}
               </div>
             </div>
-          ) : navScreen === 'terms' ? (
+          ) : step === 'terms' ? (
             /* ------------------------------------------------------------- */
             /* الشاشة 2: اختيار الفصل (3 بطاقات كبيرة وملونة فقط + زر رجوع) */
             /* ------------------------------------------------------------- */
@@ -836,8 +844,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                   type="button"
                   onClick={() => {
                     playStudentGameAudio('click');
-                    setNavScreen('subjects');
-                    window.scrollTo(0, 0);
+                    setStep('subjects');
                   }}
                   className="min-h-[42px] px-4 py-2 bg-[#FAF8F5] hover:bg-[#EFF6FF] border-2 border-[#CBD5E1] hover:border-[#1D4ED8] rounded-xl text-xs sm:text-sm font-black text-[#1A2421] hover:text-[#1D4ED8] inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
@@ -871,8 +878,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                   const handleSelectTerm = () => {
                     playStudentGameAudio('click');
                     setSelectedTerm(tName);
-                    setNavScreen('lessons');
-                    window.scrollTo(0, 0);
+                    setStep('lessons');
                   };
 
                   return (
@@ -950,8 +956,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                   type="button"
                   onClick={() => {
                     playStudentGameAudio('click');
-                    setNavScreen('terms');
-                    window.scrollTo(0, 0);
+                    setStep('terms');
                   }}
                   className="min-h-[42px] px-4 py-2 bg-[#FAF8F5] hover:bg-[#EFF6FF] border-2 border-[#CBD5E1] hover:border-[#1D4ED8] rounded-xl text-xs sm:text-sm font-black text-[#1A2421] hover:text-[#1D4ED8] inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
@@ -1126,18 +1131,17 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* الشاشة 4: صفحة الدرس المستقلة (محتوى الدرس + الأمثلة + الألعاب)   */}
+      {/* STEP 4: صفحة الدرس المستقلة ('lesson_detail')                     */}
       {/* ================================================================= */}
-      {stage === 'secret_card' && activeLesson && secretCard && (
+      {step === 'lesson_detail' && stage === 'secret_card' && activeLesson && secretCard && (
         <div className="bg-white border-2 border-[#DBEAFE] rounded-3xl p-5 sm:p-8 space-y-6 shadow-sm max-w-3xl mx-auto">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DFD3] pb-4">
             <button
               type="button"
               onClick={() => {
                 playStudentGameAudio('click');
-                setStage('map');
-                setNavScreen('lessons');
-                window.scrollTo(0, 0);
+                setStage('secret_card');
+                setStep('lessons');
               }}
               className="min-h-[42px] px-4 py-2 bg-[#FAF8F5] hover:bg-[#EFF6FF] border-2 border-[#CBD5E1] hover:border-[#1D4ED8] rounded-xl text-xs sm:text-sm font-black text-[#1A2421] hover:text-[#1D4ED8] inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
@@ -1757,7 +1761,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       {/* ================================================================= */}
       {/* STATE 2A: STAGE 2 — SPEED MATCHING GAME (4 PAIRS + XP + COMBO 🔥)  */}
       {/* ================================================================= */}
-      {stage === 'matching' && activeLesson && (
+      {step === 'lesson_detail' && stage === 'matching' && activeLesson && (
         <div className="bg-white border-2 border-[#DBEAFE] rounded-3xl p-5 sm:p-8 space-y-6 shadow-sm max-w-3xl mx-auto">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5DFD3] pb-4">
             <button
@@ -1917,7 +1921,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       {/* ================================================================= */}
       {/* STATE 2B: QUICK REVIEW FLASHCARDS ("بطاقات المراجعة السريعة")    */}
       {/* ================================================================= */}
-      {stage === 'flashcards' && activeLesson && flashcards[flashcardIdx] && (() => {
+      {step === 'lesson_detail' && stage === 'flashcards' && activeLesson && flashcards[flashcardIdx] && (() => {
         const currentCard = flashcards[flashcardIdx];
         const isMastered = masteredCardIds.includes(currentCard.id);
         return (
@@ -2123,7 +2127,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       {/* ================================================================= */}
       {/* STATE 3: STAGE 3 — HERO QUIZ (3 QUESTIONS & 3 HEARTS)             */}
       {/* ================================================================= */}
-      {stage === 'playing' && activeLesson && activeQuestion && (
+      {step === 'lesson_detail' && stage === 'playing' && activeLesson && activeQuestion && (
         <div className="bg-white border-2 border-[#DBEAFE] rounded-3xl p-5 sm:p-8 space-y-6 shadow-sm max-w-3xl mx-auto">
           {/* Top Game HUD: Progress + XP + 3 Hearts */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DFD3] pb-4">
@@ -2282,7 +2286,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       {/* ================================================================= */}
       {/* STATE 4: VICTORY — Confetti Celebration + Stars & Total XP         */}
       {/* ================================================================= */}
-      {stage === 'victory' && activeLesson && (
+      {step === 'lesson_detail' && stage === 'victory' && activeLesson && (
         <div className="bg-gradient-to-b from-[#FFFBEB] via-white to-[#ECFDF5]/40 border-2 border-[#F59E0B] rounded-3xl p-6 sm:p-10 text-center space-y-6 shadow-md max-w-2xl mx-auto relative overflow-hidden">
           {/* Falling Confetti & Stars Celebration */}
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -2346,9 +2350,8 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
               type="button"
               onClick={() => {
                 playStudentGameAudio('click');
-                setStage('map');
-                setNavScreen('lessons');
-                window.scrollTo(0, 0);
+                setStage('secret_card');
+                setStep('lessons');
               }}
               className="min-h-[46px] px-6 py-2.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-bold rounded-xl inline-flex items-center gap-2 shadow-xs cursor-pointer"
             >
@@ -2370,7 +2373,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
       {/* ================================================================= */}
       {/* STATE 5: GAME OVER — 0 Hearts Recovery                            */}
       {/* ================================================================= */}
-      {stage === 'game_over' && activeLesson && (
+      {step === 'lesson_detail' && stage === 'game_over' && activeLesson && (
         <div className="bg-white border-2 border-[#EA580C]/40 rounded-3xl p-6 sm:p-10 text-center space-y-5 shadow-sm max-w-xl mx-auto">
           <div className="w-16 h-16 rounded-2xl bg-[#FFF7ED] border border-[#EA580C]/35 flex items-center justify-center mx-auto text-[#EA580C]">
             <Flame className="w-9 h-9" />
