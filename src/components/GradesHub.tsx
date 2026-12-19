@@ -14,6 +14,7 @@ interface GradesHubProps {
   selectedGradeId: GradeId | null;
   onSelectGrade: (grade: GradeDefinition) => void;
   onUnlockGrade: (grade: GradeDefinition) => void;
+  onOpenReadingLibrary?: () => void;
 }
 
 const CYCLES: GradeCycle[] = [
@@ -28,9 +29,43 @@ export const GradesHub: React.FC<GradesHubProps> = ({
   selectedGradeId,
   onSelectGrade,
   onUnlockGrade,
+  onOpenReadingLibrary,
 }) => {
   return (
     <div className="space-y-6">
+      {/* Prominent Reading Library Entrance Banner */}
+      {onOpenReadingLibrary && (
+        <div className="bg-gradient-to-r from-[#065F46] via-[#047857] to-[#1D4ED8] text-white rounded-3xl p-5 sm:p-6 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <span className="text-3xl sm:text-4xl shrink-0 p-2.5 bg-white/15 rounded-2xl backdrop-blur-xs" aria-hidden="true">
+              📚
+            </span>
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[11px] font-black">
+                <span>جديد ومميز 🌟</span>
+                <span aria-hidden="true">·</span>
+                <span>جميع المستويات (1AP إلى 4AM)</span>
+              </div>
+              <h2 className="font-serif text-lg sm:text-xl font-black">
+                مكتبة المطالعة والثقافة العامة 📚🌟
+              </h2>
+              <p className="text-xs sm:text-sm text-white/85 leading-relaxed max-w-xl">
+                قصص تراثية، مجلة علمية، عالم الحيوانات، وحِكم عربية مشكولة بالحركات مع قاموس البطل وتحديات تفاعلية (+15 XP).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenReadingLibrary}
+            className="min-h-[44px] px-6 py-2.5 bg-white hover:bg-[#F0FDF4] text-[#065F46] text-xs sm:text-sm font-black rounded-xl shadow-xs transition-transform hover:scale-[1.02] cursor-pointer inline-flex items-center justify-center gap-2 shrink-0"
+          >
+            <span>ادخل مكتبة المطالعة الآن 📚</span>
+            <span aria-hidden="true">←</span>
+          </button>
+        </div>
+      )}
+
       {/* Top Status Banner */}
       <div className="bg-white border border-[#E5DFD3] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">

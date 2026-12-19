@@ -67,6 +67,7 @@ import { ArchiveView } from './components/ArchiveView';
 import { GradesHub } from './components/GradesHub';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StudentSpaceView } from './components/StudentSpaceView';
+import { ReadingLibraryView } from './components/ReadingLibraryView';
 import { SchoolPatternBackground } from './components/SchoolPatternBackground';
 import { ListeningComprehensionPanel } from './components/ListeningComprehensionPanel';
 import {
@@ -77,6 +78,7 @@ import {
   SCHOOL_GRADES,
   getGradeById,
   getSubjectsForGrade,
+  gradeIdToLevelCode,
   levelCodeToGradeId,
   type GradeDefinition,
   type GradeId,
@@ -97,6 +99,8 @@ import type {
   PaymentSettings,
   PedagogicalMemo,
   QuestQuestion,
+  ReadingCategoryKey,
+  ReadingStoryItem,
   RemedialPedagogyPlan,
   SpaceScope,
   StudentFlashcardItem,
@@ -120,6 +124,7 @@ import {
 
 type ActiveSection =
   | 'grades'
+  | 'reading'
   | 'memo'
   | 'lesson_guide'
   | 'daily_log'
@@ -2705,6 +2710,48 @@ function MainApp() {
     }
   };
 
+  const handleFetchStudentReadingStory = async (
+    category: ReadingCategoryKey,
+    level: string,
+    seed: number
+  ): Promise<ReadingStoryItem | null> => {
+    const gradeId = levelCodeToGradeId(level) || selectedGrade.id;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (isAdmin && ownerSessionToken) {
+        headers.Authorization = `Bearer ${ownerSessionToken}`;
+      } else if (isAdmin && adminUser) {
+        const idToken = await adminUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch('/api/student/reading-story', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          category,
+          level,
+          gradeId,
+          seed,
+        }),
+      });
+
+      if (!res.ok) return null;
+      const json = (await res.json()) as { data?: ReadingStoryItem };
+      return json.data?.title && json.data?.content ? json.data : null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
   const handleGenerateRemedialPlan = async (payload: {
     gradeId: GradeId;
     subject: string;
@@ -2997,7 +3044,7 @@ function MainApp() {
   const switchSpace = (space: SpaceScope) => {
     setActiveSpace(space);
     setErrorBanner('');
-    if (activeSection === 'admin') {
+    if (activeSection === 'admin' || activeSection === 'reading') {
       setActiveSection('grades');
     }
     if (space === 'student' && !isStudentGradeUnlocked(selectedGrade.id) && unlockedStudentGrades.length > 0) {
@@ -3079,6 +3126,22 @@ function MainApp() {
           )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveSection(activeSection === 'reading' ? 'grades' : 'reading')
+              }
+              className={`min-h-[38px] px-2.5 sm:px-3 py-1.5 text-xs font-black rounded-xl border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'reading'
+                  ? 'bg-[#047857] text-white border-[#047857] shadow-sm'
+                  : 'bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#065F46] border-[#A7F3D0]'
+              }`}
+              title="ركن المطالعة والثقافة العامة"
+            >
+              <span aria-hidden="true">📚</span>
+              <span className="hidden sm:inline">مكتبة المطالعة</span>
+            </button>
+
             <PWAInstallButton variant="subtle" />
 
             {isVerifiedOwnerDevice && (
@@ -3293,7 +3356,7 @@ function MainApp() {
           )}
 
         {/* Student Space Workspace */}
-        {activeSpace === 'student' && activeSection !== 'admin' && (
+        {activeSpace === 'student' && activeSection !== 'admin' && activeSection !== 'reading' && (
           <StudentSpaceView
             selectedGrade={selectedGrade}
             onSelectGrade={selectActiveGrade}
@@ -3369,6 +3432,7 @@ function MainApp() {
             onGenerateQuestFlashcards={handleGenerateStudentQuestFlashcards}
             onGenerateLessonInteractive={handleGenerateStudentLessonInteractive}
             onGenerateWorkedExample={handleGenerateStudentWorkedExample}
+            onFetchReadingStory={handleFetchStudentReadingStory}
           />
         )}
 
@@ -3540,6 +3604,7 @@ function MainApp() {
                 setSelectedGrade(grade);
                 openActivationModalForGrade(grade.id);
               }}
+              onOpenReadingLibrary={() => setActiveSection('reading')}
             />
           </div>
         )}
@@ -4169,6 +4234,21 @@ function MainApp() {
               setActiveSection('memo');
             }}
             onDeleteMemo={handleDeleteMemo}
+          />
+        )}
+
+        {/* Reading & Culture Library ("ركن المطالعة والثقافة العامة 📚🌟") */}
+        {activeSection === 'reading' && (
+          <ReadingLibraryView
+            initialLevel={
+              selectedGrade.id === 'prep'
+                ? '4AP'
+                : String(gradeIdToLevelCode(selectedGrade.id) || '4AP')
+            }
+            studentName={teacherState.studentName}
+            onBack={() => setActiveSection('grades')}
+            onAddStudentPoints={handleAddStudentPoints}
+            onFetchStory={handleFetchStudentReadingStory}
           />
         )}
 

@@ -53,6 +53,8 @@ import type {
   MilestoneBadge,
   OfficialLessonText,
   QuestQuestion,
+  ReadingCategoryKey,
+  ReadingStoryItem,
   StudentFlashcardItem,
   StudentPracticeResult,
   StudentQuestProgressState,
@@ -65,6 +67,7 @@ import { SvgDiagramFrame } from './SvgDiagramFrame';
 import { StudentQuestMode } from './StudentQuestMode';
 import { DigitalCertificateModal } from './DigitalCertificateModal';
 import { ParentDashboardView } from './ParentDashboardView';
+import { ReadingLibraryView } from './ReadingLibraryView';
 import { TermExamSimulatorModal } from './TermExamSimulatorModal';
 import { supabase, type OfficialTextRow } from '../supabase';
 import {
@@ -81,6 +84,7 @@ import type { TermExamSubmissionResult } from '../types';
 
 export type StudentToolTab =
   | 'quest'
+  | 'reading'
   | 'parents'
   | 'summary'
   | 'practice'
@@ -381,6 +385,11 @@ interface StudentSpaceViewProps {
     lesson: OfficialLessonText,
     exampleIndex: number
   ) => Promise<LessonWorkedExample | null>;
+  onFetchReadingStory?: (
+    category: ReadingCategoryKey,
+    level: string,
+    seed: number
+  ) => Promise<ReadingStoryItem | null>;
 }
 
 const QUEST_LEVELS: Array<{
@@ -442,6 +451,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   onGenerateQuestFlashcards,
   onGenerateLessonInteractive,
   onGenerateWorkedExample,
+  onFetchReadingStory,
 }) => {
   const [activeTab, setActiveTab] = useState<StudentToolTab>('quest');
   const [questProgress, setQuestProgress] = useState<StudentQuestProgressState>(() =>
@@ -1080,6 +1090,22 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
             <button
               type="button"
               onClick={() => {
+                setActiveTab('reading');
+                setLocalError('');
+              }}
+              className="min-h-[46px] px-4 py-2 rounded-2xl border-2 border-[#D97706] bg-gradient-to-r from-[#FFFBEB] via-white to-[#FEF3C7] text-[#92400E] hover:bg-[#FEF3C7] text-xs sm:text-sm font-black inline-flex items-center gap-2 shadow-xs transition-all cursor-pointer"
+              title="مكتبة المطالعة والثقافة العامة"
+            >
+              <span className="text-xl" aria-hidden="true">📚</span>
+              <div className="text-right leading-tight">
+                <span className="block text-[10px] text-[#B45309] font-semibold">ثقافة وقصص</span>
+                <span className="block font-black">مكتبة المطالعة</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 setActiveTab('parents');
                 setLocalError('');
               }}
@@ -1247,8 +1273,8 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           </div>
         )}
 
-        {/* 7 Student Tool Tabs (Quest + Parent Dashboard + Classic Tools) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
+        {/* 8 Student Tool Tabs (Quest + Reading Library + Parent Dashboard + Classic Tools) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2 pt-1">
           <button
             type="button"
             onClick={() => {
@@ -1263,6 +1289,22 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           >
             <Gamepad2 className="w-4 h-4 shrink-0" />
             <span className="truncate">مغامرة الدروس</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('reading');
+              setLocalError('');
+            }}
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-black transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
+              activeTab === 'reading'
+                ? 'bg-[#047857] text-white border-[#047857] shadow-sm'
+                : 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0] hover:bg-[#D1FAE5]'
+            }`}
+          >
+            <span aria-hidden="true">📚</span>
+            <span className="truncate">مكتبة المطالعة</span>
           </button>
 
           <button
@@ -1399,6 +1441,19 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           onOpenExamSimulator={(examSub, examTrm, examLsns) =>
             handleLaunchExamSimulator(examSub, examTrm, examLsns)
           }
+        />
+      )}
+
+      {/* ==================================================================== */}
+      {/* READING & CULTURE LIBRARY ("ركن المطالعة والثقافة العامة 📚🌟")       */}
+      {/* ==================================================================== */}
+      {activeTab === 'reading' && (
+        <ReadingLibraryView
+          initialLevel={activeQuestLevelObj.code}
+          studentName={studentName}
+          onBack={() => setActiveTab('quest')}
+          onAddStudentPoints={onAddPoints}
+          onFetchStory={onFetchReadingStory}
         />
       )}
 

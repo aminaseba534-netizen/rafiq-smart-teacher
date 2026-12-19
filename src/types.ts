@@ -758,3 +758,37 @@ export interface ParentDashboardStats {
   totalCertificatesCount: number;
 }
 
+export type ReadingCategoryKey = 'heritage' | 'science' | 'nature' | 'wisdom';
+
+export interface ReadingVocabItem {
+  word: string;
+  meaning: string;
+  synonyms: string[];
+  exampleSentence?: string;
+}
+
+export interface ReadingChallengeQuestion {
+  question: string;
+  options: string[];
+  correctAnswer: string;
+  explanation: string;
+  xpReward: number;
+}
+
+export interface ReadingStoryItem {
+  id: string;
+  category: ReadingCategoryKey;
+  categoryLabel: string;
+  level: string;
+  title: string;
+  readingTimeMinutes: number;
+  content: string;
+  svgIllustration?: string;
+  heroDictionary: ReadingVocabItem[];
+  challenge: ReadingChallengeQuestion;
+  moralLesson?: string;
+  isAiGenerated?: boolean;
+  createdAt: string;
+}
+
+

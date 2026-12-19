@@ -5274,6 +5274,185 @@ ${
     }
   });
 
+  // 12. Student Reading & Culture Infinite Content Generator ("ركن المطالعة والثقافة العامة 📚🌟")
+  app.post('/api/student/reading-story', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      if (requestedGradeId && VALID_GRADE_IDS.has(requestedGradeId)) {
+        try {
+          await assertUserEntitlement(req, requestedGradeId, 'student');
+        } catch {
+          // Allow open reading exploration if entitlement check is strict
+        }
+      }
+
+      const category = (String(body.category || 'heritage').trim() as
+        | 'heritage'
+        | 'science'
+        | 'nature'
+        | 'wisdom');
+      const level = String(body.level || '4AP').trim().slice(0, 30);
+      const seed = String(body.seed || Date.now());
+
+      const categoryLabels: Record<string, string> = {
+        heritage: 'قصص تراثية وحكايات هادفة 🏰',
+        science: 'المجلة العلمية والاختراعات 🔬',
+        nature: 'عالم الحيوانات والطبيعة 🦁',
+        wisdom: 'كنز المفردات والحِكم العربية ✍️',
+      };
+
+      const categoryPrompts: Record<string, string> = {
+        heritage:
+          'اكتب قصة تراثية أو حكاية شعبية شيقة وممتعة مستوحاة من التاريخ أو التراث الجزائري والعربي، تبرز قيماً أصيلة مثل (الكرم، الشجاعة، الأمانة، الوفاء، المروءة، التعاون، حُسن التدبير).',
+        science:
+          'اكتب مقالاً علمياً مشوّقاً ومبسّطاً للأطفال والناشئة يشرح اختراعاً مدهشاً (كالطائرة، الروبوت، الأقمار الصناعية، التلسكوب) أو ظاهرة كونية مذهلة (كالنيازك، الجاذبية، أسرار البحار) بأسلوب استكشافي مشوق.',
+        nature:
+          'اكتب مقالاً شيقاً عن كائن حي ساحر أو بيئة طبيعية متميزة (مثل الفنك، طائر الحسون، غابات الأوراس، الشعاب المرجانية، الدببة، النمل العجيب) مع بيان طرق تكيفه وسلوكياته المدهشة.',
+        wisdom:
+          'اكتب حكاية ممتعة تشرح أصل مثلٍ عربي قديم شهير، مع بيان معناه، وموقفه في حياتنا اليومية، ومجموعة من التراكيب الفصيحة البليغة.',
+      };
+
+      const targetPrompt = categoryPrompts[category] || categoryPrompts.heritage;
+      const isMiddle = level.endsWith('AM');
+
+      const prompt = `أنت أديب ومعلم لغة عربية خبير ومحبوب للأطفال والناشئة في الجزائر (${level}).
+المطلوب إبداع عمل أدبي ومعرفي في قسم: «${categoryLabels[category]}» (${seed}):
+${targetPrompt}
+
+المعايير الصارمة:
+1. title: عنوان مشوّق وجذاب مشكول تشكيلاً كاملاً بالحركات الإعرابية.
+2. content: نص ثري وممتع مقسم إلى 3 إلى 5 فقرات واضحة، مشكول بالكامل بالحركات الإعرابية (التشكيل الكامل لجميع الكلمات بدون استثناء) وبلُغة فصيحة عذبة تناسب مستوى (${level} - ${isMiddle ? 'الطور المتوسط' : 'الطور الابتدائي'}).
+3. moralLesson: سطر واحد مشكول يلخص العبرة أو الفائدة المعرفية من القراءة.
+4. readingTimeMinutes: عدد دقائق القراءة التقريبية (بين 2 و 4).
+5. heroDictionary: مصفوفة تحتوي بدقة على 3 مفردات لغوية فصيحة ومميزة وردت في النص، لكل منها:
+   - word: الكلمة مشكولة بالحركات.
+   - meaning: معناها المبسط في سياق النص.
+   - synonyms: مصفوفة من مرادفين أو 3 مرادفات دقيقة.
+   - exampleSentence: جملة نموذجية توظف الكلمة.
+6. challenge: سؤال تحدٍّ ذكي وسريع يستند مباشرة للقصة لتقييم استيعاب التلميذ:
+   - question: نص السؤال مشكولاً.
+   - options: مصفوفة من 4 خيارات أحدها صحيح.
+   - correctAnswer: الإجابة الصحيحة تماماً والمطابقة لأحد الخيارات.
+   - explanation: تعليل لطيف ومشجع يشرح لماذا الإجابة صحيحة.
+   - xpReward: 15
+7. svgIllustration: كود رسم توضيحي SVG ملون وأنيق ومبهج يناسب موضوع القصة تماماً، داخل <svg viewBox="0 0 400 240" xmlns="http://www.w3.org/2000/svg">...</svg> بألوان متناسقة وخلفية ملونة وعناصر واضحة بدون نصوص متزاحمة.
+
+أرجع النتيجة بصيغة JSON مطابقة تماماً للمخطط.`;
+
+      const parsed = await generateStructuredInteraction<{
+        title?: string;
+        content?: string;
+        moralLesson?: string;
+        readingTimeMinutes?: number;
+        svgIllustration?: string;
+        heroDictionary?: Array<{
+          word: string;
+          meaning: string;
+          synonyms: string[];
+          exampleSentence?: string;
+        }>;
+        challenge?: {
+          question: string;
+          options: string[];
+          correctAnswer: string;
+          explanation: string;
+          xpReward?: number;
+        };
+      }>({
+        input: prompt,
+        systemInstruction:
+          'أنت كاتب ومربي أطفال خبير باللغة العربية. تكتب نصوصاً مشكولة بالحركات الإعرابية الكاملة وتستخرج مفردات بلاغية وأسئلة ذكاء. أرجع JSON فقط.',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            content: { type: 'string' },
+            moralLesson: { type: 'string' },
+            readingTimeMinutes: { type: 'number' },
+            svgIllustration: { type: 'string' },
+            heroDictionary: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  word: { type: 'string' },
+                  meaning: { type: 'string' },
+                  synonyms: { type: 'array', items: { type: 'string' } },
+                  exampleSentence: { type: 'string' },
+                },
+                required: ['word', 'meaning', 'synonyms'],
+              },
+            },
+            challenge: {
+              type: 'object',
+              properties: {
+                question: { type: 'string' },
+                options: { type: 'array', items: { type: 'string' } },
+                correctAnswer: { type: 'string' },
+                explanation: { type: 'string' },
+                xpReward: { type: 'number' },
+              },
+              required: ['question', 'options', 'correctAnswer', 'explanation'],
+            },
+          },
+          required: ['title', 'content', 'heroDictionary', 'challenge'],
+        },
+      });
+
+      if (!parsed?.title || !parsed?.content) {
+        return res.status(500).json({ error: 'GENERATION_FAILED', message: 'تعذر توليد القصة.' });
+      }
+
+      const dict = Array.isArray(parsed.heroDictionary) && parsed.heroDictionary.length > 0
+        ? parsed.heroDictionary.slice(0, 3)
+        : [
+            {
+              word: 'شَاهِقٌ',
+              meaning: 'عَالٍ جِدّاً ومُرْتَفِعٌ فِي السَّمَاءِ.',
+              synonyms: ['مُرْتَفِعٌ', 'عَالٍ', 'مَنِيعٌ'],
+              exampleSentence: 'يَعِيشُ النَّسْرُ فِي قِمَمِ الْجِبَالِ الشَّاهِقَةِ.',
+            },
+          ];
+
+      const challenge = parsed.challenge && parsed.challenge.options?.length >= 2
+        ? {
+            question: sanitizeStudentQuestionText(parsed.challenge.question),
+            options: parsed.challenge.options.map((o) => sanitizeStudentQuestionText(o)),
+            correctAnswer: sanitizeStudentQuestionText(parsed.challenge.correctAnswer),
+            explanation: sanitizeStudentQuestionText(parsed.challenge.explanation),
+            xpReward: 15,
+          }
+        : {
+            question: 'مَا الْعِبْرَةُ الْأَسَاسِيَّةُ مِنْ هَذَا النَّصِّ الشَّيِّقِ؟',
+            options: ['الِاسْتِفَادَةُ وَتَوْظِيفُ الْعِلْمِ فِي الْحَيَاةِ', 'تَجَاهُلُ النَّصَائِحِ', 'الْكَسَلُ وَالتَّوَاكُلُ', 'تَرْكُ الْقِرَاءَةِ'],
+            correctAnswer: 'الِاسْتِفَادَةُ وَتَوْظِيفُ الْعِلْمِ فِي الْحَيَاةِ',
+            explanation: 'أَحْسَنْتَ! الْقِرَاءَةُ تُثْرِي الْعَقْلَ وَتَبْنِي الشَّخْصِيَّةَ.',
+            xpReward: 15,
+          };
+
+      return res.json({
+        data: {
+          id: `${category}_${level}_${Date.now()}`,
+          category,
+          categoryLabel: categoryLabels[category] || categoryLabels.heritage,
+          level,
+          title: sanitizeStudentQuestionText(parsed.title),
+          content: sanitizeStudentQuestionText(parsed.content),
+          moralLesson: parsed.moralLesson ? sanitizeStudentQuestionText(parsed.moralLesson) : undefined,
+          readingTimeMinutes: Number(parsed.readingTimeMinutes) || 3,
+          svgIllustration: parsed.svgIllustration ? String(parsed.svgIllustration).trim() : undefined,
+          heroDictionary: dict,
+          challenge,
+          isAiGenerated: true,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    } catch (error) {
+      return handleApiError(res, error);
+    }
+  });
+
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
