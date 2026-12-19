@@ -471,6 +471,7 @@ export const ExamGeneratorView: React.FC<ExamGeneratorViewProps> = ({
           .select('*')
           .eq('level', levelCode)
           .in('subject', candidates)
+          .range(0, 2000)
           .order('lesson_order', { ascending: true });
 
         if (cancelled) return;

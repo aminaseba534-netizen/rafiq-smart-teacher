@@ -159,6 +159,7 @@ export const TeacherRemedialAndPosterView: React.FC<TeacherRemedialAndPosterView
           .select('*')
           .eq('level', selectedGrade.codePrefix)
           .in('subject', candidates)
+          .range(0, 2000)
           .order('lesson_order', { ascending: true });
 
         if (cancelled) return;

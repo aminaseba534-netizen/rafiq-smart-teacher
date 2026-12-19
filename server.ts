@@ -5306,6 +5306,146 @@ ${langDirective}`;
     }
   });
 
+  // 11b. Student Ultra-Simple Lesson Explanation Generator ("الفكرة ببساطة 💡 + كيف تفهمها؟ 🪜 + مثال محلول ✍️")
+  app.post('/api/student/simple-explanation', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedGradeId = String(body.gradeId ?? '').trim();
+      await assertUserEntitlement(req, requestedGradeId, 'student');
+
+      const level = String(body.level ?? '').trim().slice(0, 30);
+      const subject = String(body.subject ?? '').trim().slice(0, 120);
+      const title = String(body.title ?? '').trim().slice(0, 220);
+      const content = String(body.content ?? '').trim().slice(0, 4500);
+      const variationSeed = Number(body.variationSeed) || 0;
+
+      if (!title && !content) {
+        return res.status(400).json({ error: 'MISSING_FIELDS', message: 'بيانات الدرس غير مكتملة.' });
+      }
+
+      const resolvedLevel = GRADE_LABELS[requestedGradeId] || level || 'الطور الابتدائي والمتوسط';
+      const foreignLang = detectForeignSubjectLanguage(subject);
+
+      const languageGuidance =
+        foreignLang === 'fr'
+          ? 'اشرح المفهوم باللغة العربية المبسطة والمشكولة مع إدراج الكلمات أو الجمل الفرنسية الأساسية من الدرس مع ترجمتها ونطقها المبسط، وفي المثال المحلول اعرض السؤال بالفرنسية المبسطة مع خطوات الشرح بالعربية السهلة حتى يفهم التلميذ الضعيف من أول قراءة.'
+          : foreignLang === 'en'
+            ? 'اشرح المفهوم باللغة العربية المبسطة والمشكولة مع إدراج الكلمات أو الجمل الإنجليزية الأساسية من الدرس مع معناها المبسط، وفي المثال المحلول اعرض السؤال بالإنجليزية المبسطة مع خطوات الشرح بالعربية السهلة حتى يفهم التلميذ الضعيف من أول قراءة.'
+            : 'التزم باللغة العربية الهادئة والبسيطة جداً مع التشكيل الواضح (الحركات) على الكلمات المهمة لتسهيل القراءة والفهم على التلميذ الضعيف من أول مرة.';
+
+      const variationInstruction =
+        variationSeed > 0
+          ? `\n- ملاحظة تنويع (${variationSeed}): قدّم مثالاً تشبيهياً من الحياة اليومية مختلفاً ومثالاً محلولاً جديداً أبسط وأوضح من أي شرح سابق لنفس الدرس.`
+          : '';
+
+      const prompt = `أنت معلم حنون وصبور ومتميز في تبسيط المناهج الجزائرية (${resolvedLevel}).
+تلميذ يواجه صعوبة في فهم هذا الدرس ويريد أن يفهمه من أول قراءة بدون تعقيد أو مصطلحات صعبة:
+- المادة: ${subject}
+- عنوان الدرس: ${title}
+- النص الرسمي للدرس (من قاعدة البيانات official_texts):
+"""
+${content || title}
+"""
+${variationInstruction}
+
+المطلوب شرح الدرس بأسلوب فائق البساطة والهدوء وبالتشكيل الواضح للكلمات، مقسماً بدقة إلى 3 أجزاء:
+1. simpleIdea ("الفكرة ببساطة 💡"): جملتان قصيرتان فقط بلغة سهلة جداً وبعيدة عن المصطلحات الأكاديمية المعقدة تشرحان لبّ درس «${title}».
+2. howToUnderstandAndApply ("كيف تفهمها وتطبقها؟ 🪜"):
+   - analogy: تشبيه لطيف وواضح من الحياة اليومية للتلميذ (مثل: اللعب، السوق، البيت، العائلة، الأشياء الملموسة) يقرب له فكرة هذا الدرس بالذات.
+   - steps: مصفوفة من 3 أو 4 خطوات عملية قصيرة ومرتبة وبسيطة جداً توضح للتلميذ كيف يطبق الدرس بسهولة (كل خطوة جملة واحدة واضحة ومشكولة).
+3. solvedExample ("مثال محلول خطوة بخطوة ✍️"):
+   - question: مثال تطبيقي بسيط جداً ومحدد من صميم موضوع «${title}» ومحتواه المذكور أعلاه (ممنوع تماماً الجمل العامة أو القوالب المكررة).
+   - steps: مصفوفة من 3 إلى 4 خطوات حل تفصيلية واضحة (كل خطوة تشرح ماذا نفعل ولماذا بأبسط أسلوب ممكن للتلميذ الضعيف).
+   - finalAnswer: النتيجة النهائية الواضحة والمختصرة لهذا المثال.
+
+${languageGuidance}`;
+
+      const parsed = await generateStructuredInteraction<{
+        simpleIdea?: string;
+        howToUnderstandAndApply?: {
+          analogy?: string;
+          steps?: string[];
+        };
+        solvedExample?: {
+          question?: string;
+          steps?: string[];
+          finalAnswer?: string;
+        };
+      }>({
+        input: prompt,
+        systemInstruction:
+          'أنت معلم صبور ومبدع في التبسيط، تشرح الدروس لتلميذ ضعيف بأهدأ وأسهل لغة عربية مشكولة وبأمثلة واقعية من صميم محتوى الدرس نفسه. أرجع JSON فقط مطابقاً للمخطط.',
+        schema: {
+          type: 'object',
+          properties: {
+            simpleIdea: { type: 'string' },
+            howToUnderstandAndApply: {
+              type: 'object',
+              properties: {
+                analogy: { type: 'string' },
+                steps: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['analogy', 'steps'],
+            },
+            solvedExample: {
+              type: 'object',
+              properties: {
+                question: { type: 'string' },
+                steps: { type: 'array', items: { type: 'string' } },
+                finalAnswer: { type: 'string' },
+              },
+              required: ['question', 'steps', 'finalAnswer'],
+            },
+          },
+          required: ['simpleIdea', 'howToUnderstandAndApply', 'solvedExample'],
+        },
+      });
+
+      const simpleIdea = sanitizeStudentQuestionText(parsed?.simpleIdea || '');
+      const analogy = sanitizeStudentQuestionText(parsed?.howToUnderstandAndApply?.analogy || '');
+      const applySteps = Array.isArray(parsed?.howToUnderstandAndApply?.steps)
+        ? parsed!.howToUnderstandAndApply!.steps
+            .map((s) => sanitizeStudentQuestionText(String(s || '')))
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+      const exampleQuestion = sanitizeStudentQuestionText(parsed?.solvedExample?.question || '');
+      const exampleSteps = Array.isArray(parsed?.solvedExample?.steps)
+        ? parsed!.solvedExample!.steps
+            .map((s) => sanitizeStudentQuestionText(String(s || '')))
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
+      const finalAnswer = sanitizeStudentQuestionText(parsed?.solvedExample?.finalAnswer || '');
+
+      if (!simpleIdea || applySteps.length === 0 || !exampleQuestion || !finalAnswer) {
+        return res.status(500).json({
+          error: 'GENERATION_FAILED',
+          message: 'تعذر تبسيط شرح الدرس حالياً، يرجى المحاولة مجدداً.',
+        });
+      }
+
+      return res.json({
+        data: {
+          lessonId: String(body.lessonId || title),
+          simpleIdea,
+          howToUnderstandAndApply: {
+            analogy,
+            steps: applySteps,
+          },
+          solvedExample: {
+            question: exampleQuestion,
+            steps: exampleSteps.length > 0 ? exampleSteps : [finalAnswer],
+            finalAnswer,
+          },
+          isAiGenerated: true,
+        },
+      });
+    } catch (error) {
+      return handleApiError(res, error);
+    }
+  });
+
   // 12. Student Reading & Culture Infinite Content Generator ("ركن المطالعة والثقافة العامة 📚🌟")
   app.post('/api/student/reading-story', async (req, res) => {
     try {

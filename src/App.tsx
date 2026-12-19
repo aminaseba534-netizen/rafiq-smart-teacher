@@ -102,6 +102,7 @@ import type {
   ReadingCategoryKey,
   ReadingStoryItem,
   RemedialPedagogyPlan,
+  SimpleLessonExplanation,
   SpaceScope,
   StudentFlashcardItem,
   StudentPracticeResult,
@@ -2712,6 +2713,56 @@ function MainApp() {
     }
   };
 
+  const handleFetchSimpleLessonExplanation = async (
+    lesson: OfficialLessonText,
+    variationSeed = 0
+  ): Promise<SimpleLessonExplanation | null> => {
+    const gradeId = levelCodeToGradeId(lesson.level) || selectedGrade.id;
+    const gradeStudentLicense = getStudentLicenseForGrade(gradeId);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
+
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (isAdmin && ownerSessionToken) {
+        headers.Authorization = `Bearer ${ownerSessionToken}`;
+      } else if (isAdmin && adminUser) {
+        const idToken = await adminUser.getIdToken();
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      const res = await fetch('/api/student/simple-explanation', {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          gradeId,
+          lessonId: lesson.id,
+          level: lesson.level,
+          subject: lesson.subject,
+          title: lesson.title,
+          content: lesson.content,
+          variationSeed,
+          deviceId: teacherState.deviceId,
+          trialUsed: Boolean(teacherState.studentTrialUsed),
+          proLicenseCode: gradeStudentLicense ? gradeStudentLicense.code : '',
+          proLicenseProof: gradeStudentLicense?.proof || '',
+          activationCode: teacherState.studentUnlockedCodes?.[gradeId] || '',
+        }),
+      });
+
+      if (!res.ok) return null;
+      const json = (await res.json()) as { data?: SimpleLessonExplanation };
+      return json.data?.simpleIdea && json.data?.solvedExample ? json.data : null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  };
+
   const handleFetchStudentReadingStory = async (
     category: ReadingCategoryKey,
     level: string,
@@ -3434,6 +3485,7 @@ function MainApp() {
             onGenerateQuestFlashcards={handleGenerateStudentQuestFlashcards}
             onGenerateLessonInteractive={handleGenerateStudentLessonInteractive}
             onGenerateWorkedExample={handleGenerateStudentWorkedExample}
+            onGenerateSimpleExplanation={handleFetchSimpleLessonExplanation}
             onFetchReadingStory={handleFetchStudentReadingStory}
           />
         )}

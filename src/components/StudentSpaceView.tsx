@@ -55,6 +55,7 @@ import type {
   QuestQuestion,
   ReadingCategoryKey,
   ReadingStoryItem,
+  SimpleLessonExplanation,
   StudentFlashcardItem,
   StudentPracticeResult,
   StudentQuestProgressState,
@@ -386,6 +387,10 @@ interface StudentSpaceViewProps {
     exampleIndex: number,
     previousQuestions?: string[]
   ) => Promise<LessonWorkedExample | null>;
+  onGenerateSimpleExplanation?: (
+    lesson: OfficialLessonText,
+    variationSeed?: number
+  ) => Promise<SimpleLessonExplanation | null>;
   onFetchReadingStory?: (
     category: ReadingCategoryKey,
     level: string,
@@ -452,6 +457,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   onGenerateQuestFlashcards,
   onGenerateLessonInteractive,
   onGenerateWorkedExample,
+  onGenerateSimpleExplanation,
   onFetchReadingStory,
 }) => {
   const [activeTab, setActiveTab] = useState<StudentToolTab>('quest');
@@ -486,6 +492,7 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           .from('official_texts')
           .select('*')
           .eq('level', activeQuestLevelObj.code)
+          .range(0, 2000)
           .order('lesson_order', { ascending: true });
         if (!error && data && !cancelled) {
           const mapped: OfficialLessonText[] = (data as OfficialTextRow[]).map((r) => ({
@@ -1437,6 +1444,9 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           }
           onFetchWorkedExample={async (lesson, idx, prevQuestions) =>
             onGenerateWorkedExample ? onGenerateWorkedExample(lesson, idx, prevQuestions) : null
+          }
+          onFetchSimpleExplanation={async (lesson, seed) =>
+            onGenerateSimpleExplanation ? onGenerateSimpleExplanation(lesson, seed) : null
           }
           studentName={studentName}
           onOpenExamSimulator={(examSub, examTrm, examLsns) =>

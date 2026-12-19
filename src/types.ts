@@ -791,4 +791,17 @@ export interface ReadingStoryItem {
   createdAt: string;
 }
 
-
+export interface SimpleLessonExplanation {
+  lessonId: string;
+  simpleIdea: string;
+  howToUnderstandAndApply: {
+    analogy: string;
+    steps: string[];
+  };
+  solvedExample: {
+    question: string;
+    steps: string[];
+    finalAnswer: string;
+  };
+  isAiGenerated?: boolean;
+}

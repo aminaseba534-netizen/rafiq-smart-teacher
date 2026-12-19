@@ -85,6 +85,7 @@ export const ListeningComprehensionPanel: React.FC<ListeningComprehensionPanelPr
         .select('*')
         .eq('level', levelCode)
         .eq('subject', 'اللغة العربية')
+        .range(0, 2000)
         .order('lesson_order', { ascending: true });
 
       if (error) {
