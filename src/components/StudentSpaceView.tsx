@@ -396,7 +396,6 @@ interface StudentSpaceViewProps {
     level: string,
     seed: number
   ) => Promise<ReadingStoryItem | null>;
-  onDrillDownChange?: (isDrillDown: boolean) => void;
 }
 
 const QUEST_LEVELS: Array<{
@@ -460,7 +459,6 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   onGenerateWorkedExample,
   onGenerateSimpleExplanation,
   onFetchReadingStory,
-  onDrillDownChange,
 }) => {
   const [activeTab, setActiveTab] = useState<StudentToolTab>('quest');
   const [questStep, setQuestStep] = useState<StudentQuestStep>('subjects');
@@ -471,8 +469,6 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   const availableSubjects = getSubjectsForGrade(selectedGrade.id);
   const [subject, setSubject] = useState<string>(availableSubjects[0]);
   const [localError, setLocalError] = useState('');
-
-  const isStrictQuestDrillDown = activeTab === 'quest' && questStep !== 'subjects';
 
   useEffect(() => {
     setQuestStep('subjects');
@@ -485,16 +481,12 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   }, [activeTab, questStep]);
 
   useEffect(() => {
-    onDrillDownChange?.(isStrictQuestDrillDown);
-  }, [isStrictQuestDrillDown, onDrillDownChange]);
-
-  useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     if (typeof document !== 'undefined') {
       document.documentElement.scrollTop = 0;
       document.body.scrollTop = 0;
     }
-  }, [questStep, activeTab]);
+  }, [activeTab]);
 
   const activeQuestLevelObj =
     QUEST_LEVELS.find((lvl) => lvl.gradeId === selectedGrade.id) ||
@@ -1066,8 +1058,6 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Interactive Hero Top Bar (الشريط العلوي التفاعلي + شريط اختيار الطور والمستوى) */}
-      {/* Strictly hidden from DOM whenever the student advances past 'subjects' into 'terms' | 'lessons' | 'lesson_detail' */}
-      {!isStrictQuestDrillDown && (
       <div className="no-print bg-white border border-[#DBEAFE] rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
@@ -1441,7 +1431,6 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           </button>
         </div>
       </div>
-      )}
 
       {localError && (
         <div

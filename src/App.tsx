@@ -532,7 +532,6 @@ function MainApp() {
     () => resolveInitialWorkspaceSelection(loadLocalTeacherState()).initialSpace
   );
   const [activeSection, setActiveSection] = useState<ActiveSection>('grades');
-  const [isStudentDrillDown, setIsStudentDrillDown] = useState(false);
   const [selectedGrade, setSelectedGrade] = useState<GradeDefinition>(
     () => resolveInitialWorkspaceSelection(loadLocalTeacherState()).initialGrade
   );
@@ -2756,7 +2755,9 @@ function MainApp() {
 
       if (!res.ok) return null;
       const json = (await res.json()) as { data?: SimpleLessonExplanation };
-      return json.data?.simpleIdea && json.data?.solvedExample ? json.data : null;
+      return json.data?.simpleIdea && (json.data?.detailedExamples?.length || json.data?.solvedExample)
+        ? json.data
+        : null;
     } catch {
       return null;
     } finally {
@@ -3098,7 +3099,6 @@ function MainApp() {
   const switchSpace = (space: SpaceScope) => {
     setActiveSpace(space);
     setErrorBanner('');
-    setIsStudentDrillDown(false);
     if (activeSection === 'admin' || activeSection === 'reading') {
       setActiveSection('grades');
     }
@@ -3114,12 +3114,6 @@ function MainApp() {
       }
     }
   };
-
-  const hideStudentTopChrome =
-    activeSpace === 'student' &&
-    activeSection !== 'admin' &&
-    activeSection !== 'reading' &&
-    isStudentDrillDown;
 
   return (
     <div dir="rtl" className="min-h-screen relative bg-[#FAF8F5] text-[#1A2421] flex flex-col pb-20 md:pb-8 print:pb-0">
@@ -3250,11 +3244,7 @@ function MainApp() {
       </header>
 
       {/* Main Workspace */}
-      <main
-        className={`relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 space-y-4 ${
-          hideStudentTopChrome ? 'py-3 sm:py-4' : 'py-5 sm:py-7 space-y-5'
-        }`}
-      >
+      <main className="relative flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
         {errorBanner && (
           <div
             role="alert"
@@ -3271,8 +3261,7 @@ function MainApp() {
           </div>
         )}
 
-        {/* Prominent Main Interface Space Switcher Banner (hidden during student step drill-down) */}
-        {!hideStudentTopChrome && (
+        {/* Prominent Main Interface Space Switcher Banner */}
         <div className="no-print grid grid-cols-2 gap-2.5 sm:gap-3">
           <button
             type="button"
@@ -3304,10 +3293,9 @@ function MainApp() {
             </span>
           </button>
         </div>
-        )}
 
-        {/* Compact Status Strip (adapts to activeSpace, hidden during student step drill-down) */}
-        {activeSection !== 'admin' && !hideStudentTopChrome && (
+        {/* Compact Status Strip (adapts to activeSpace) */}
+        {activeSection !== 'admin' && (
           <div className="no-print bg-white border border-[#E5DFD3] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
             {activeSpace === 'student' ? (
               <div className="flex flex-wrap items-center gap-2 text-[#52605B]">
@@ -3501,7 +3489,6 @@ function MainApp() {
             onGenerateWorkedExample={handleGenerateStudentWorkedExample}
             onGenerateSimpleExplanation={handleFetchSimpleLessonExplanation}
             onFetchReadingStory={handleFetchStudentReadingStory}
-            onDrillDownChange={setIsStudentDrillDown}
           />
         )}
 

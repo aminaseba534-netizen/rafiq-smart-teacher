@@ -5306,7 +5306,7 @@ ${langDirective}`;
     }
   });
 
-  // 11b. Student Ultra-Simple Lesson Explanation Generator ("الفكرة ببساطة 💡 + كيف تفهمها؟ 🪜 + مثال محلول ✍️")
+  // 11b. Student Expanded Deep & Ultra-Simple Lesson Explanation Generator
   app.post('/api/student/simple-explanation', async (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -5328,18 +5328,18 @@ ${langDirective}`;
 
       const languageGuidance =
         foreignLang === 'fr'
-          ? 'اشرح المفهوم باللغة العربية المبسطة والمشكولة مع إدراج الكلمات أو الجمل الفرنسية الأساسية من الدرس مع ترجمتها ونطقها المبسط، وفي المثال المحلول اعرض السؤال بالفرنسية المبسطة مع خطوات الشرح بالعربية السهلة حتى يفهم التلميذ الضعيف من أول قراءة.'
+          ? 'اشرح المفهوم والتمهيد والقاعدة باللغة العربية المبسطة والمشكولة، وأدرج الكلمات أو الجمل الفرنسية الأساسية من الدرس مع ترجمتها ونطقها المبسط، وفي الأمثلة الثلاثة والتمرين اعرض الأسئلة بالفرنسية المبسطة مع خطوات الشرح بالعربية السهلة بالتفصيل الممل حتى يفهم التلميذ الضعيف من أول قراءة.'
           : foreignLang === 'en'
-            ? 'اشرح المفهوم باللغة العربية المبسطة والمشكولة مع إدراج الكلمات أو الجمل الإنجليزية الأساسية من الدرس مع معناها المبسط، وفي المثال المحلول اعرض السؤال بالإنجليزية المبسطة مع خطوات الشرح بالعربية السهلة حتى يفهم التلميذ الضعيف من أول قراءة.'
-            : 'التزم باللغة العربية الهادئة والبسيطة جداً مع التشكيل الواضح (الحركات) على الكلمات المهمة لتسهيل القراءة والفهم على التلميذ الضعيف من أول مرة.';
+            ? 'اشرح المفهوم والتمهيد والقاعدة باللغة العربية المبسطة والمشكولة، وأدرج الكلمات أو الجمل الإنجليزية الأساسية من الدرس مع معناها المبسط، وفي الأمثلة الثلاثة والتمرين اعرض الأسئلة بالإنجليزية المبسطة مع خطوات الشرح بالعربية السهلة بالتفصيل الممل حتى يفهم التلميذ الضعيف من أول قراءة.'
+            : 'التزم باللغة العربية الهادئة والبسيطة جداً مع التشكيل الواضح (الحركات) على الكلمات المهمة لتسهيل القراءة والفهم على التلميذ الضعيف بالتفصيل الممل من أول مرة.';
 
       const variationInstruction =
         variationSeed > 0
-          ? `\n- ملاحظة تنويع (${variationSeed}): قدّم مثالاً تشبيهياً من الحياة اليومية مختلفاً ومثالاً محلولاً جديداً أبسط وأوضح من أي شرح سابق لنفس الدرس.`
+          ? `\n- ملاحظة توسع وتنويع (${variationSeed}): قدّم تمهيداً مختلفاً من الحياة اليومية، وشرحاً أعمق وأوضح، و3 أمثلة جديدة كلياً ومختلفة عن أي شرح سابق، وتمريناً تطبيقياً جديداً من صميم الدرس.`
           : '';
 
       const prompt = `أنت معلم حنون وصبور ومتميز في تبسيط المناهج الجزائرية (${resolvedLevel}).
-تلميذ يواجه صعوبة في فهم هذا الدرس ويريد أن يفهمه من أول قراءة بدون تعقيد أو مصطلحات صعبة:
+تلميذ يواجه صعوبة في فهم هذا الدرس ويحتاج شرحاً موسّعاً ومفصلاً بالتفصيل الممل ليفهم من أول قراءة بدون أي غموض:
 - المادة: ${subject}
 - عنوان الدرس: ${title}
 - النص الرسمي للدرس (من قاعدة البيانات official_texts):
@@ -5348,36 +5348,53 @@ ${content || title}
 """
 ${variationInstruction}
 
-المطلوب شرح الدرس بأسلوب فائق البساطة والهدوء وبالتشكيل الواضح للكلمات، مقسماً بدقة إلى 3 أجزاء:
-1. simpleIdea ("الفكرة ببساطة 💡"): جملتان قصيرتان فقط بلغة سهلة جداً وبعيدة عن المصطلحات الأكاديمية المعقدة تشرحان لبّ درس «${title}».
-2. howToUnderstandAndApply ("كيف تفهمها وتطبقها؟ 🪜"):
-   - analogy: تشبيه لطيف وواضح من الحياة اليومية للتلميذ (مثل: اللعب، السوق، البيت، العائلة، الأشياء الملموسة) يقرب له فكرة هذا الدرس بالذات.
-   - steps: مصفوفة من 3 أو 4 خطوات عملية قصيرة ومرتبة وبسيطة جداً توضح للتلميذ كيف يطبق الدرس بسهولة (كل خطوة جملة واحدة واضحة ومشكولة).
-3. solvedExample ("مثال محلول خطوة بخطوة ✍️"):
-   - question: مثال تطبيقي بسيط جداً ومحدد من صميم موضوع «${title}» ومحتواه المذكور أعلاه (ممنوع تماماً الجمل العامة أو القوالب المكررة).
-   - steps: مصفوفة من 3 إلى 4 خطوات حل تفصيلية واضحة (كل خطوة تشرح ماذا نفعل ولماذا بأبسط أسلوب ممكن للتلميذ الضعيف).
-   - finalAnswer: النتيجة النهائية الواضحة والمختصرة لهذا المثال.
+شروط إلزامية صارمة:
+- ممنوع تماماً الجمل العامة أو القوالب المكررة أو المختصرة المخلة؛ يجب أن يكون كل مثال وكل خطوة نابعاً 100% من محتوى الدرس «${title}».
+
+المطلوب إرجاع شرح موسّع ومنظم بدقة وفق الأقسام التالية:
+1. everydayIntro ("تمهيد من الحياة اليومية 🏡"): قصة قصيرة أو موقف مألوف من حياة التلميذ اليومية (في البيت، السوق، المدرسة، أو اللعب) في 2 إلى 3 جمل مشكولة تمهّد لفكرة درس «${title}» بهدوء قبل الدخول في القواعد.
+2. simpleIdea ("الفكرة ببساطة 💡"): جملتان أو ثلاث جمل قصيرة وواضحة جداً بلغة سهلة وبعيدة عن المصطلحات المعقدة تلخص جوهر الدرس.
+3. howToUnderstandAndApply ("شرح القاعدة خطوة بخطوة 🪜"):
+   - analogy: تشبيه حسي لطيف يقرب الفكرة لذهن التلميذ الضعيف.
+   - steps: مصفوفة من 4 إلى 5 خطوات مفصلة وواضحة تشرح القاعدة بالتفصيل الممل خطوة بخطوة وكيف يطبقها التلميذ دون أخطاء.
+4. detailedExamples ("3 أمثلة متنوعة محلولة بالتفصيل ✍️"): مصفوفة من 3 أمثلة حقيقية ومتنوعة (من السهل جداً إلى التطبيقي) من صميم هذا الدرس، لكل مثال:
+   - title: عنوان المثال (مثال 1: ...، مثال 2: ...، مثال 3: ...).
+   - question: السؤال أو الوضعية أو الجملة المحددة من موضوع الدرس.
+   - detailedSolutionSteps: مصفوفة من 3 إلى 4 خطوات حل تفصيلية تشرح "ماذا نفعل ولماذا؟" بأهدأ أسلوب ممكن للتلميذ الضعيف.
+   - finalAnswer: الحل النهائي الواضح والمباشر.
+5. practiceExercise ("تمرين تطبيقي لك 📝"): تمرين بسيط وممتع يحله التلميذ بنفسه لتثبيت الفهم:
+   - question: نص التمرين التطبيقي الواضح من صميم الدرس.
+   - hint: تلميح لطيف يساعد التلميذ على الحل.
+   - modelAnswer: الحل النموذجي المختصر والواضح للتمرين.
 
 ${languageGuidance}`;
 
       const parsed = await generateStructuredInteraction<{
+        everydayIntro?: string;
         simpleIdea?: string;
         howToUnderstandAndApply?: {
           analogy?: string;
           steps?: string[];
         };
-        solvedExample?: {
+        detailedExamples?: Array<{
+          title?: string;
           question?: string;
-          steps?: string[];
+          detailedSolutionSteps?: string[];
           finalAnswer?: string;
+        }>;
+        practiceExercise?: {
+          question?: string;
+          hint?: string;
+          modelAnswer?: string;
         };
       }>({
         input: prompt,
         systemInstruction:
-          'أنت معلم صبور ومبدع في التبسيط، تشرح الدروس لتلميذ ضعيف بأهدأ وأسهل لغة عربية مشكولة وبأمثلة واقعية من صميم محتوى الدرس نفسه. أرجع JSON فقط مطابقاً للمخطط.',
+          'أنت معلم صبور ومبدع في التبسيط، تقدم شرحاً موسّعاً بالتفصيل الممل لتلميذ ضعيف بلغة عربية هادئة ومشكولة مع تمهيد حياتي، وشرح القاعدة خطوة بخطوة، و3 أمثلة متنوعة محلولة بالتفصيل، وتمرين تطبيقي من صميم محتوى الدرس نفسه. أرجع JSON فقط مطابقاً للمخطط.',
         schema: {
           type: 'object',
           properties: {
+            everydayIntro: { type: 'string' },
             simpleIdea: { type: 'string' },
             howToUnderstandAndApply: {
               type: 'object',
@@ -5387,57 +5404,108 @@ ${languageGuidance}`;
               },
               required: ['analogy', 'steps'],
             },
-            solvedExample: {
+            detailedExamples: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  question: { type: 'string' },
+                  detailedSolutionSteps: { type: 'array', items: { type: 'string' } },
+                  finalAnswer: { type: 'string' },
+                },
+                required: ['title', 'question', 'detailedSolutionSteps', 'finalAnswer'],
+              },
+            },
+            practiceExercise: {
               type: 'object',
               properties: {
                 question: { type: 'string' },
-                steps: { type: 'array', items: { type: 'string' } },
-                finalAnswer: { type: 'string' },
+                hint: { type: 'string' },
+                modelAnswer: { type: 'string' },
               },
-              required: ['question', 'steps', 'finalAnswer'],
+              required: ['question', 'hint', 'modelAnswer'],
             },
           },
-          required: ['simpleIdea', 'howToUnderstandAndApply', 'solvedExample'],
+          required: [
+            'everydayIntro',
+            'simpleIdea',
+            'howToUnderstandAndApply',
+            'detailedExamples',
+            'practiceExercise',
+          ],
         },
       });
 
+      const everydayIntro = sanitizeStudentQuestionText(parsed?.everydayIntro || '');
       const simpleIdea = sanitizeStudentQuestionText(parsed?.simpleIdea || '');
       const analogy = sanitizeStudentQuestionText(parsed?.howToUnderstandAndApply?.analogy || '');
       const applySteps = Array.isArray(parsed?.howToUnderstandAndApply?.steps)
         ? parsed!.howToUnderstandAndApply!.steps
             .map((s) => sanitizeStudentQuestionText(String(s || '')))
             .filter(Boolean)
-            .slice(0, 5)
+            .slice(0, 6)
         : [];
-      const exampleQuestion = sanitizeStudentQuestionText(parsed?.solvedExample?.question || '');
-      const exampleSteps = Array.isArray(parsed?.solvedExample?.steps)
-        ? parsed!.solvedExample!.steps
-            .map((s) => sanitizeStudentQuestionText(String(s || '')))
-            .filter(Boolean)
-            .slice(0, 5)
-        : [];
-      const finalAnswer = sanitizeStudentQuestionText(parsed?.solvedExample?.finalAnswer || '');
 
-      if (!simpleIdea || applySteps.length === 0 || !exampleQuestion || !finalAnswer) {
+      const rawExamples = Array.isArray(parsed?.detailedExamples) ? parsed!.detailedExamples! : [];
+      const detailedExamples = rawExamples
+        .map((ex, idx) => {
+          const exTitle = sanitizeStudentQuestionText(ex?.title || `المثال ${idx + 1}`);
+          const exQuestion = sanitizeStudentQuestionText(ex?.question || '');
+          const exSteps = Array.isArray(ex?.detailedSolutionSteps)
+            ? ex.detailedSolutionSteps
+                .map((st) => sanitizeStudentQuestionText(String(st || '')))
+                .filter(Boolean)
+                .slice(0, 5)
+            : [];
+          const exAnswer = sanitizeStudentQuestionText(ex?.finalAnswer || '');
+          if (!exQuestion || !exAnswer) return null;
+          return {
+            title: exTitle,
+            question: exQuestion,
+            detailedSolutionSteps: exSteps.length > 0 ? exSteps : [exAnswer],
+            finalAnswer: exAnswer,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .slice(0, 4);
+
+      const practiceQuestion = sanitizeStudentQuestionText(parsed?.practiceExercise?.question || '');
+      const practiceHint = sanitizeStudentQuestionText(parsed?.practiceExercise?.hint || '');
+      const practiceAnswer = sanitizeStudentQuestionText(parsed?.practiceExercise?.modelAnswer || '');
+
+      if (!simpleIdea || applySteps.length === 0 || detailedExamples.length === 0) {
         return res.status(500).json({
           error: 'GENERATION_FAILED',
-          message: 'تعذر تبسيط شرح الدرس حالياً، يرجى المحاولة مجدداً.',
+          message: 'تعذر توليد الشرح الموسّع حالياً، يرجى المحاولة مجدداً.',
         });
       }
+
+      const firstEx = detailedExamples[0];
 
       return res.json({
         data: {
           lessonId: String(body.lessonId || title),
+          everydayIntro,
           simpleIdea,
           howToUnderstandAndApply: {
             analogy,
             steps: applySteps,
           },
           solvedExample: {
-            question: exampleQuestion,
-            steps: exampleSteps.length > 0 ? exampleSteps : [finalAnswer],
-            finalAnswer,
+            question: firstEx.question,
+            steps: firstEx.detailedSolutionSteps,
+            finalAnswer: firstEx.finalAnswer,
           },
+          detailedExamples,
+          practiceExercise:
+            practiceQuestion && practiceAnswer
+              ? {
+                  question: practiceQuestion,
+                  hint: practiceHint,
+                  modelAnswer: practiceAnswer,
+                }
+              : undefined,
           isAiGenerated: true,
         },
       });
