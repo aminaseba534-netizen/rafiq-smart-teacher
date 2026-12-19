@@ -58,6 +58,13 @@ import {
 import { sanitizeSvgDiagram } from '../utils/sanitizeSvg';
 import { getSubjectTheme } from '../utils/subjectTheme';
 import { InteractiveLessonVisual } from './InteractiveLessonVisual';
+import {
+  type CanonicalTermName,
+  normalizeToCanonicalTerm,
+  OFFICIAL_TERMS,
+  TERM_METADATA,
+  getLatestExamForSubjectAndTerm,
+} from '../utils/termExamSimulator';
 
 type QuestViewStage =
   | 'map'
@@ -89,6 +96,12 @@ interface StudentQuestModeProps {
     lesson: OfficialLessonText,
     exampleIndex: number
   ) => Promise<LessonWorkedExample | null>;
+  studentName?: string;
+  onOpenExamSimulator?: (
+    subject: string,
+    term: CanonicalTermName | string,
+    lessonsInTerm: OfficialLessonText[]
+  ) => void;
 }
 
 export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
@@ -97,17 +110,19 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   canUseGrade,
   onUnlockGrade,
   questProgress,
+  studentName,
   onCompleteLessonQuest,
   onFetchAiChallenge,
   onFetchAiFlashcards,
   onFetchLessonInteractive,
   onFetchWorkedExample,
+  onOpenExamSimulator,
 }) => {
   const [lessons, setLessons] = useState<OfficialLessonText[]>([]);
   const [isLoadingLessons, setIsLoadingLessons] = useState(true);
   const [fetchError, setFetchError] = useState('');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
-  const [selectedTermFilter, setSelectedTermFilter] = useState<string>('ALL');
+  const [selectedTerm, setSelectedTerm] = useState<CanonicalTermName | 'ALL'>('الفصل الأول');
 
   const [stage, setStage] = useState<QuestViewStage>('map');
   const [activeLesson, setActiveLesson] = useState<OfficialLessonText | null>(null);
@@ -239,7 +254,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
   useEffect(() => {
     setStage('map');
     setActiveLesson(null);
-    setSelectedTermFilter('ALL');
+    setSelectedTerm('الفصل الأول');
     loadLessonsForLevel(activeLevelCode);
   }, [activeLevelCode]);
 
@@ -263,7 +278,7 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
     }
     if (!subjectSummaries.some((s) => s.subject === selectedSubject)) {
       setSelectedSubject(subjectSummaries[0].subject);
-      setSelectedTermFilter('ALL');
+      setSelectedTerm('الفصل الأول');
     }
   }, [subjectSummaries, selectedSubject]);
 
@@ -272,18 +287,48 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
     [lessons, selectedSubject]
   );
 
-  const availableTerms = useMemo(() => {
-    const set = new Set<string>();
-    for (const l of subjectLessons) {
-      if (l.term) set.add(l.term);
-    }
-    return Array.from(set);
-  }, [subjectLessons]);
+  // Partition subject lessons into the 3 Canonical Terms
+  const subjectCanonicalTerms = useMemo(() => {
+    const map: Record<
+      CanonicalTermName,
+      { term: CanonicalTermName; lessons: OfficialLessonText[]; completedCount: number }
+    > = {
+      'الفصل الأول': { term: 'الفصل الأول', lessons: [], completedCount: 0 },
+      'الفصل الثاني': { term: 'الفصل الثاني', lessons: [], completedCount: 0 },
+      'الفصل الثالث': { term: 'الفصل الثالث', lessons: [], completedCount: 0 },
+    };
+
+    subjectLessons.forEach((l, idx) => {
+      const canonical = normalizeToCanonicalTerm(l.term, idx, subjectLessons.length);
+      map[canonical].lessons.push(l);
+      if (questProgress.completedLessons[l.id]) {
+        map[canonical].completedCount += 1;
+      }
+    });
+
+    return map;
+  }, [subjectLessons, questProgress.completedLessons]);
 
   const displayedStations = useMemo(() => {
-    if (selectedTermFilter === 'ALL') return subjectLessons;
-    return subjectLessons.filter((l) => l.term === selectedTermFilter);
-  }, [subjectLessons, selectedTermFilter]);
+    if (selectedTerm === 'ALL') return subjectLessons;
+    const termObj = subjectCanonicalTerms[selectedTerm];
+    if (termObj && termObj.lessons.length > 0) {
+      return termObj.lessons;
+    }
+    return subjectLessons;
+  }, [subjectLessons, selectedTerm, subjectCanonicalTerms]);
+
+  const activeCanonicalTerm: CanonicalTermName =
+    selectedTerm === 'ALL' ? 'الفصل الأول' : selectedTerm;
+
+  const currentTermLessons = useMemo(() => {
+    return subjectCanonicalTerms[activeCanonicalTerm]?.lessons || subjectLessons;
+  }, [subjectCanonicalTerms, activeCanonicalTerm, subjectLessons]);
+
+  const latestTermExam = useMemo(() => {
+    if (!selectedSubject) return null;
+    return getLatestExamForSubjectAndTerm(selectedSubject, activeCanonicalTerm);
+  }, [selectedSubject, activeCanonicalTerm]);
 
   const handleOpenStation = (lesson: OfficialLessonText) => {
     if (!canUseGrade) {
@@ -598,69 +643,167 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap gap-2">
-                  {subjectSummaries.map((sub) => {
-                    const active = sub.subject === selectedSubject;
-                    const theme = getSubjectTheme(sub.subject);
-                    return (
-                      <button
-                        key={sub.subject}
-                        type="button"
-                        onClick={() => {
-                          setSelectedSubject(sub.subject);
-                          setSelectedTermFilter('ALL');
-                        }}
-                        className={`min-h-[44px] px-3.5 py-2 rounded-xl border-2 text-xs sm:text-sm font-bold transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
-                          active
-                            ? `${theme.activeButtonClass} shadow-xs`
-                            : `${theme.pastelBgClass} text-[#1A2421] border-transparent hover:border-[#CBD5E1]`
-                        }`}
-                      >
-                        <span aria-hidden="true">{theme.icon}</span>
-                        <span>{sub.subject}</span>
-                        <span
-                          className={`text-[11px] tabular-nums ${
-                            active ? 'text-white/90' : theme.badgeTextClass
-                          }`}
-                        >
-                          {sub.completed}/{sub.total}
-                        </span>
-                      </button>
-                    );
-                  })}
+                {/* Cycle Banner: Primary vs Middle */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-gradient-to-r from-[#EFF6FF] via-white to-[#F0FDF4] border border-[#BFDBFE] rounded-xl text-xs">
+                  <div className="flex items-center gap-2 font-bold text-[#1E3A8A]">
+                    <span className="text-base" aria-hidden="true">
+                      {activeLevelCode.endsWith('AP') ? '🎒' : '🎓'}
+                    </span>
+                    <span>
+                      {activeLevelCode.endsWith('AP')
+                        ? 'الطور الابتدائي (1AP إلى 5AP) · مناهج الجيل الثاني'
+                        : 'الطور المتوسط (1AM إلى 4AM) · مناهج الجيل الثاني'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#52605B]">
+                    المستوى: {activeLevelCode}
+                  </span>
                 </div>
 
-                {/* Term Filter Strip when subject has > 1 term */}
-                {availableTerms.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#E5DFD3]">
-                    <span className="text-xs font-semibold text-[#52605B] ml-1">تصفية المحور:</span>
+                {/* 1. Rich Subject Cards with Progress Bars (0% to 100%) */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-bold text-[#1A2421]">
+                    اختر المادة الدراسية (مع نسبة إنجاز الدروس):
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                    {subjectSummaries.map((sub) => {
+                      const active = sub.subject === selectedSubject;
+                      const theme = getSubjectTheme(sub.subject);
+                      const percent =
+                        sub.total > 0 ? Math.round((sub.completed / sub.total) * 100) : 0;
+
+                      return (
+                        <button
+                          key={sub.subject}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSubject(sub.subject);
+                            setSelectedTerm('الفصل الأول');
+                          }}
+                          className={`p-3 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-2 cursor-pointer shadow-xs ${
+                            active
+                              ? `${theme.activeButtonClass} shadow-md scale-[1.01]`
+                              : 'bg-white border-[#E5DFD3] hover:border-[#94A3B8] hover:bg-[#FAF8F5]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xl" aria-hidden="true">
+                              {theme.icon}
+                            </span>
+                            <span
+                              className={`text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-full ${
+                                active ? 'bg-white/20 text-white' : 'bg-[#FAF8F5] text-[#52605B]'
+                              }`}
+                            >
+                              {percent}%
+                            </span>
+                          </div>
+
+                          <div>
+                            <span
+                              className={`block font-serif text-xs sm:text-sm font-black leading-snug truncate ${
+                                active ? 'text-white' : 'text-[#1A2421]'
+                              }`}
+                            >
+                              {sub.subject}
+                            </span>
+                            <span
+                              className={`text-[10px] tabular-nums block ${
+                                active ? 'text-white/80' : 'text-[#52605B]'
+                              }`}
+                            >
+                              {sub.completed} / {sub.total} محطات
+                            </span>
+                          </div>
+
+                          {/* Progress bar under each subject */}
+                          <div
+                            className={`w-full h-1.5 rounded-full overflow-hidden ${
+                              active ? 'bg-white/30' : 'bg-[#E2E8F0]'
+                            }`}
+                          >
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                active ? 'bg-white' : theme.badgeBgClass
+                              }`}
+                              style={{ width: `${percent}%` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Clear 3-Terms Organization (الفصل الأول، الفصل الثاني، الفصل الثالث) */}
+                <div className="pt-3 border-t border-[#E5DFD3] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#1A2421] flex items-center gap-1.5">
+                      <span>الفصول الدراسية لمادة {selectedSubject}:</span>
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setSelectedTermFilter('ALL')}
-                      className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                        selectedTermFilter === 'ALL'
-                          ? 'bg-[#059669] text-white'
-                          : 'bg-[#FAF8F5] text-[#52605B] hover:text-[#1A2421] border border-[#E5DFD3]'
+                      onClick={() => setSelectedTerm('ALL')}
+                      className={`text-[11px] font-bold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                        selectedTerm === 'ALL'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-[#52605B] hover:text-[#1A2421]'
                       }`}
                     >
-                      كل المحطات ({subjectLessons.length})
+                      عرض جميع الفصول ({subjectLessons.length})
                     </button>
-                    {availableTerms.map((termName) => (
-                      <button
-                        key={termName}
-                        type="button"
-                        onClick={() => setSelectedTermFilter(termName)}
-                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                          selectedTermFilter === termName
-                            ? 'bg-[#059669] text-white'
-                            : 'bg-[#FAF8F5] text-[#52605B] hover:text-[#1A2421] border border-[#E5DFD3]'
-                        }`}
-                      >
-                        {termName}
-                      </button>
-                    ))}
                   </div>
-                )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {OFFICIAL_TERMS.map((tName) => {
+                      const isSelected = selectedTerm === tName;
+                      const meta = TERM_METADATA[tName];
+                      const termData = subjectCanonicalTerms[tName];
+                      const tTotal = termData?.lessons.length || 0;
+                      const tCompleted = termData?.completedCount || 0;
+                      const tPercent = tTotal > 0 ? Math.round((tCompleted / tTotal) * 100) : 0;
+
+                      return (
+                        <button
+                          key={tName}
+                          type="button"
+                          onClick={() => setSelectedTerm(tName)}
+                          className={`p-3.5 rounded-2xl border-2 text-right transition-all flex flex-col justify-between gap-2 cursor-pointer ${
+                            isSelected
+                              ? 'bg-gradient-to-br from-[#EFF6FF] via-white to-[#DBEAFE]/40 border-[#1D4ED8] shadow-sm ring-1 ring-[#1D4ED8]'
+                              : 'bg-white border-[#E5DFD3] hover:border-[#94A3B8] hover:bg-[#FAF8F5]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-lg" aria-hidden="true">
+                              {meta.icon}
+                            </span>
+                            <span className="text-[11px] font-black text-[#1D4ED8] tabular-nums">
+                              {tCompleted} / {tTotal} محطة ({tPercent}%)
+                            </span>
+                          </div>
+
+                          <div>
+                            <strong className="block text-xs sm:text-sm font-black text-[#1A2421]">
+                              {tName}
+                            </strong>
+                            <span className="text-[11px] text-[#52605B] block">
+                              {meta.season}
+                            </span>
+                          </div>
+
+                          {/* Term Progress Bar */}
+                          <div className="w-full h-1.5 bg-[#E2E8F0] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-l from-[#059669] to-[#1D4ED8] rounded-full transition-all duration-500"
+                              style={{ width: `${tPercent}%` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </>
             )}
           </div>
@@ -772,6 +915,52 @@ export const StudentQuestMode: React.FC<StudentQuestModeProps> = ({
                   </div>
                 );
               })}
+
+              {/* ============================================================= */}
+              {/* TERM EXAM SIMULATOR TRIGGER (15-Minute Official Term Exam)    */}
+              {/* ============================================================= */}
+              <div className="pt-4 pr-1 sm:pr-2">
+                <div className="bg-gradient-to-br from-[#EFF6FF] via-white to-[#F0FDF4] border-2 border-[#1D4ED8]/30 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1.5 max-w-lg">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#1D4ED8] text-white text-[11px] font-black">
+                          محاكي الامتحانات الفصلية ⏱️
+                        </span>
+                        {latestTermExam && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/50 text-[11px] font-bold tabular-nums">
+                            آخر نتيجة: {latestTermExam.score.toFixed(1)} / 10 🏆
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-serif text-lg sm:text-xl font-black text-[#1A2421]">
+                        اجتز اختبار {activeCanonicalTerm} التجريبي لمادة {selectedSubject} 📝
+                      </h3>
+                      <p className="text-xs text-[#52605B] leading-relaxed">
+                        اختبار شامل بمؤقت 15 دقيقة وتنقيط فوري من 10 نقاط مع تقرير مفصل بالأخطاء والتصحيح النموذجي خطوة بخطوة لمرافقة الأولياء والتلاميذ.
+                      </p>
+                    </div>
+
+                    <div className="shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onOpenExamSimulator) {
+                            onOpenExamSimulator(
+                              selectedSubject,
+                              activeCanonicalTerm,
+                              currentTermLessons
+                            );
+                          }
+                        }}
+                        className="w-full sm:w-auto min-h-[46px] px-6 py-2.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-black rounded-xl shadow-md inline-flex items-center justify-center gap-2 transition-transform hover:scale-[1.02] cursor-pointer"
+                      >
+                        <span>اجتز اختبار الفصل التجريبي 📝</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>

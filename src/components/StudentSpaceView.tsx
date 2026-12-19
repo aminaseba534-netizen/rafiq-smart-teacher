@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -64,14 +64,24 @@ import type {
 import { SvgDiagramFrame } from './SvgDiagramFrame';
 import { StudentQuestMode } from './StudentQuestMode';
 import { DigitalCertificateModal } from './DigitalCertificateModal';
+import { ParentDashboardView } from './ParentDashboardView';
+import { TermExamSimulatorModal } from './TermExamSimulatorModal';
+import { supabase, type OfficialTextRow } from '../supabase';
 import {
   computeWeeklyEvaluation,
   loadStudentQuestProgress,
   recordQuestLessonCompletion,
 } from '../utils/studentQuestProgress';
+import {
+  computeParentDashboardStats,
+  loadAllTermExamResults,
+  type CanonicalTermName,
+} from '../utils/termExamSimulator';
+import type { TermExamSubmissionResult } from '../types';
 
 export type StudentToolTab =
   | 'quest'
+  | 'parents'
   | 'summary'
   | 'practice'
   | 'tutor'
@@ -441,6 +451,85 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
   const availableSubjects = getSubjectsForGrade(selectedGrade.id);
   const [subject, setSubject] = useState<string>(availableSubjects[0]);
   const [localError, setLocalError] = useState('');
+
+  const activeQuestLevelObj =
+    QUEST_LEVELS.find((lvl) => lvl.gradeId === selectedGrade.id) ||
+    QUEST_LEVELS[0];
+
+  // Parent Dashboard & Term Exam Simulator State
+  const [levelLessons, setLevelLessons] = useState<OfficialLessonText[]>([]);
+  const [examResults, setExamResults] = useState<TermExamSubmissionResult[]>(() =>
+    loadAllTermExamResults()
+  );
+  const [showExamSimulatorModal, setShowExamSimulatorModal] = useState(false);
+  const [examSimulatorSubject, setExamSimulatorSubject] = useState<string>('');
+  const [examSimulatorTerm, setExamSimulatorTerm] = useState<CanonicalTermName | string>('الفصل الأول');
+  const [examSimulatorLessons, setExamSimulatorLessons] = useState<OfficialLessonText[]>([]);
+
+  // Load level lessons for Parent Dashboard stats
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchAllLevelLessons() {
+      try {
+        const { data, error } = await supabase
+          .from('official_texts')
+          .select('*')
+          .eq('level', activeQuestLevelObj.code)
+          .order('lesson_order', { ascending: true });
+        if (!error && data && !cancelled) {
+          const mapped: OfficialLessonText[] = (data as OfficialTextRow[]).map((r) => ({
+            id: String(r.id),
+            level: String(r.level || activeQuestLevelObj.code),
+            subject: String(r.subject || 'مادة دراسية').trim(),
+            term: String(r.term || 'المنهاج الرسمي').trim(),
+            lesson_order: Number(r.lesson_order) || 1,
+            title: String(r.title || 'درس').trim(),
+            content: String(r.content || '').trim(),
+            created_at: r.created_at ?? null,
+          }));
+          setLevelLessons(mapped);
+        }
+      } catch {
+        // Fallback gracefully
+      }
+    }
+    fetchAllLevelLessons();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeQuestLevelObj.code]);
+
+  const parentStats = useMemo(() => {
+    return computeParentDashboardStats(
+      questProgress,
+      levelLessons,
+      availableSubjects,
+      examResults
+    );
+  }, [questProgress, levelLessons, availableSubjects, examResults]);
+
+  const handleLaunchExamSimulator = (
+    sub: string,
+    termName: CanonicalTermName | string,
+    specificLessons?: OfficialLessonText[]
+  ) => {
+    if (!canUseGrade) {
+      onUnlockGrade();
+      return;
+    }
+    setExamSimulatorSubject(sub);
+    setExamSimulatorTerm(termName);
+    const matchedLessons =
+      specificLessons && specificLessons.length > 0
+        ? specificLessons
+        : levelLessons.filter((l) => l.subject === sub);
+    setExamSimulatorLessons(matchedLessons);
+    setShowExamSimulatorModal(true);
+  };
+
+  const handleExamCompleted = (result: TermExamSubmissionResult) => {
+    setExamResults((prev) => [result, ...prev.filter((e) => e.id !== result.id)]);
+  };
 
   // Tab 1: Summary & Official 3-Term Catalog state
   const [selectedTerm, setSelectedTerm] = useState<'term1' | 'term2' | 'term3'>('term1');
@@ -879,9 +968,6 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
     }
   };
 
-  const activeQuestLevelObj =
-    QUEST_LEVELS.find((lvl) => lvl.gradeId === selectedGrade.id) ||
-    QUEST_LEVELS[0];
   const weeklyEvaluation = computeWeeklyEvaluation(questProgress);
   const weeklyCompletedCount = questProgress.weeklyCompletedIds.length;
   const weeklyTarget = questProgress.weeklyTarget || 5;
@@ -989,6 +1075,22 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
                 </span>
               </div>
               <Award className="w-4 h-4 opacity-80 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('parents');
+                setLocalError('');
+              }}
+              className="min-h-[46px] px-4 py-2 rounded-2xl border-2 border-[#059669] bg-gradient-to-r from-[#F0FDF4] via-white to-[#DCFCE7] text-[#065F46] hover:bg-[#DCFCE7] text-xs sm:text-sm font-black inline-flex items-center gap-2 shadow-xs transition-all cursor-pointer"
+              title="لوحة متابعة الأولياء والمعدل التقديري"
+            >
+              <span className="text-xl" aria-hidden="true">📊</span>
+              <div className="text-right leading-tight">
+                <span className="block text-[10px] text-[#047857] font-semibold">متابعة الأولياء</span>
+                <span className="block font-black">المعدل التقديري</span>
+              </div>
             </button>
 
             {isGradeUnlocked || isAdmin ? (
@@ -1145,8 +1247,8 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           </div>
         )}
 
-        {/* 6 Student Tool Tabs (Quest Mode First + Classic Tools Preserved) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
+        {/* 7 Student Tool Tabs (Quest + Parent Dashboard + Classic Tools) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
           <button
             type="button"
             onClick={() => {
@@ -1161,6 +1263,22 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           >
             <Gamepad2 className="w-4 h-4 shrink-0" />
             <span className="truncate">مغامرة الدروس</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('parents');
+              setLocalError('');
+            }}
+            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-black transition-colors flex items-center justify-center gap-1.5 text-center whitespace-nowrap ${
+              activeTab === 'parents'
+                ? 'bg-[#059669] text-white border-[#059669] shadow-sm'
+                : 'bg-[#F0FDF4] text-[#065F46] border-[#86EFAC] hover:bg-[#DCFCE7]'
+            }`}
+          >
+            <span aria-hidden="true">📊</span>
+            <span className="truncate">متابعة الأولياء</span>
           </button>
 
           <button
@@ -1277,6 +1395,27 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
           onFetchWorkedExample={async (lesson, idx) =>
             onGenerateWorkedExample ? onGenerateWorkedExample(lesson, idx) : null
           }
+          studentName={studentName}
+          onOpenExamSimulator={(examSub, examTrm, examLsns) =>
+            handleLaunchExamSimulator(examSub, examTrm, examLsns)
+          }
+        />
+      )}
+
+      {/* ==================================================================== */}
+      {/* PARENT DASHBOARD ("متابعة الأولياء 📊")                             */}
+      {/* ==================================================================== */}
+      {activeTab === 'parents' && (
+        <ParentDashboardView
+          stats={parentStats}
+          studentName={studentName}
+          levelCode={activeQuestLevelObj.code}
+          levelLabel={selectedGrade.label}
+          onOpenCertificate={() => setShowDigitalCertificate(true)}
+          onLaunchExamSimulator={(examSub, examTrm) =>
+            handleLaunchExamSimulator(examSub, examTrm)
+          }
+          onBackToStudentSpace={() => setActiveTab('quest')}
         />
       )}
 
@@ -3765,6 +3904,21 @@ export const StudentSpaceView: React.FC<StudentSpaceViewProps> = ({
         weeklyTarget={weeklyTarget}
         totalStars={studentStars}
       />
+
+      {/* 15-Minute Term Exam Simulator Modal */}
+      {showExamSimulatorModal && (
+        <TermExamSimulatorModal
+          isOpen={showExamSimulatorModal}
+          onClose={() => setShowExamSimulatorModal(false)}
+          subject={examSimulatorSubject || availableSubjects[0]}
+          term={examSimulatorTerm}
+          levelCode={activeQuestLevelObj.code}
+          gradeId={activeQuestLevelObj.gradeId}
+          lessonsInTerm={examSimulatorLessons}
+          studentName={studentName}
+          onExamCompleted={handleExamCompleted}
+        />
+      )}
     </div>
   );
 };

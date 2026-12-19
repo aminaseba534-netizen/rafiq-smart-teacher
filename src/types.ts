@@ -691,3 +691,70 @@ export interface LessonExplanationSectionData {
   goldenRule: string;
   examples: LessonWorkedExample[];
 }
+
+export type CanonicalTermName = 'الفصل الأول' | 'الفصل الثاني' | 'الفصل الثالث';
+
+export interface TermExamQuestion {
+  id: string;
+  lessonId?: string;
+  type: 'mcq' | 'true_false' | 'fill';
+  question: string;
+  options: string[];
+  correctAnswer: string;
+  explanation: string;
+  stepByStepCorrection: string;
+  points: number; // e.g., 2.0 or 2.5
+  svgIllustration?: string;
+}
+
+export interface TermExamSubmissionResult {
+  id: string;
+  level: string;
+  gradeId: GradeId;
+  subject: string;
+  term: CanonicalTermName | string;
+  score: number; // Out of 10, e.g. 8.5
+  totalScore: number; // Always 10
+  percentage: number; // e.g. 85
+  passed: boolean;
+  timeSpentSeconds: number;
+  answers: Record<string, string>;
+  questionResults: Array<{
+    question: TermExamQuestion;
+    studentAnswer: string;
+    isCorrect: boolean;
+    pointsEarned: number;
+    correction: string;
+  }>;
+  submittedAt: string;
+}
+
+export interface SubjectRankingSummary {
+  subject: string;
+  scoreOutOf10: number;
+  accuracyPercent: number;
+  completedLessonsCount: number;
+  totalLessonsCount: number;
+  progressPercent: number;
+  status: 'strong' | 'good' | 'needs_focus';
+  statusLabel: string;
+  statusBadge: string;
+  advice: string;
+}
+
+export interface ParentDashboardStats {
+  estimatedGpa: number; // 0.0 to 10.0
+  gpaLabel: string;
+  gpaBadge: string;
+  gpaDescription: string;
+  totalLessonsCompleted: number;
+  totalLessonsAvailable: number;
+  overallProgressPercent: number;
+  subjectRankings: SubjectRankingSummary[];
+  recommendedSubjectToFocus: string;
+  smartParentAdvice: string;
+  totalExamsTaken: number;
+  latestExamResult: TermExamSubmissionResult | null;
+  totalCertificatesCount: number;
+}
+
